@@ -305,12 +305,29 @@ class HFModel(BaseModel):
         if gen.stop:
             kw.update(stop_strings=list(gen.stop), tokenizer=self.tokenizer)
         with torch.inference_mode():
+            kw["stopping_criteria"] = self._token_counter(inputs["input_ids"].shape[1], max_new)
             out = self.model.generate(**inputs, **kw)
         new_tokens = out[:, inputs["input_ids"].shape[1]:]
         decoded = self.tokenizer.batch_decode(new_tokens, skip_special_tokens=True)
         truncated = self._truncated(new_tokens, max_new)
         del out, inputs
         return [(_cut_at_stop(d, gen.stop), t) for d, t in zip(decoded, truncated)]
+
+    def _token_counter(self, prompt_len: int, budget: int):
+        """A never-stopping StoppingCriteria that reports tokens generated so far to the
+        heartbeat (indibench.watchdog), so a long generate() call is visible while it runs."""
+        from transformers import StoppingCriteria, StoppingCriteriaList
+
+        from indibench.watchdog import activity
+
+        torch = self.torch
+
+        class _Count(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                activity.tokens(int(input_ids.shape[1]) - prompt_len, budget)
+                return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
+
+        return StoppingCriteriaList([_Count()])
 
     def _truncated(self, new_tokens, max_new: int) -> List[bool]:
         """A row is truncated when it used the whole budget and its last token is not an

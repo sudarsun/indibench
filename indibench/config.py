@@ -107,6 +107,8 @@ class RunConfig:
     executive_summary: bool = True                     # write executive_summary.html (one page) after the run
     detailed_report: bool = False                      # also write detailed_report.md/.html (rule-based text)
     pdf: bool = True                                   # also render the summary/report as PDF
+    heartbeat: float = 60                              # log what is running every N s during long steps (0 = off)
+    stall_timeout: float = 600                         # dump all thread stacks to run.log after N s without progress
     streaming: Optional[bool] = None                   # force streaming dataset loading for all tasks
     max_input_chars: Optional[int] = None              # truncate very long contexts (summarisation)
     log_level: str = "INFO"

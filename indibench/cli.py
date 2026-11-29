@@ -100,7 +100,8 @@ _HELP = {
     "--mcq-mode": "generate (parse the answer) | loglikelihood (score each option)",
     "--instruction-lang": "en | native (Tamil/Hindi instructions)", "--output-dir": "where run folders go",
     "--no-resume": "start over instead of reusing saved predictions", "--streaming": "stream datasets",
-    "--bootstrap": "bootstrap resamples for 95%% CIs (0 = off)", "--log-level": "DEBUG | INFO | WARNING",
+    "--bootstrap": "bootstrap resamples for 95%% CIs (0 = off)",
+    "--log-level": "console level: DEBUG | INFO | WARNING (run.log always records DEBUG)",
     "--lang": "filter by language", "--tag": "filter by tag", "--task-file": "extra task-spec YAML (repeatable)",
     "--json": "print JSON", "-n": "number of samples", "--rows": "rows to load per task",
     "--languages": "filter by language", "--text-only": "skip vision tasks", "--exclude": "drop tasks",
@@ -244,6 +245,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--bootstrap", dest="run.bootstrap", type=int)
     g.add_argument("--task-file", dest="run.task_files", action="append", help="extra task-spec YAML (repeatable)")
     g.add_argument("--log-level", dest="run.log_level")
+    g.add_argument("--heartbeat", dest="run.heartbeat", type=float, metavar="SECONDS",
+                   help="during long steps, log what is running every N seconds (0 = off)")
+    g.add_argument("--stall-timeout", dest="run.stall_timeout", type=float, metavar="SECONDS",
+                   help="after N seconds without progress, write the stack of every thread to run.log (0 = off)")
     r.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                    help="override any config key, e.g. --set model.extra.mode=oracle")
     r.add_argument("--dry-run", action="store_true", help="resolve config + tasks, print, and exit")

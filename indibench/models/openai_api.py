@@ -101,5 +101,16 @@ class OpenAIModel(BaseModel):
         return max(batch_size, self.cfg.concurrency * 4)
 
     def generate_ex(self, requests: List[Request], gen: GenerationConfig):
+        from indibench.watchdog import activity
+
+        done = [0]
+
+        def one(r):
+            res = self._one(r, gen)
+            done[0] += 1
+            activity.detail = f"{done[0]}/{len(requests)} API requests answered"
+            activity.touch()
+            return res
+
         with ThreadPoolExecutor(max_workers=max(1, self.cfg.concurrency)) as ex:
-            return list(ex.map(lambda r: self._one(r, gen), requests))
+            return list(ex.map(one, requests))

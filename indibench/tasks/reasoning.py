@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import os
 import math
+import logging
 import re
+import threading
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,8 @@ def last_boxed(text: str) -> Optional[str]:
             if depth == 0:
                 return text[i + 1:j]
     return None
+
+log = logging.getLogger(__name__)
 
 
 _ANSWER_PATTERNS = [
@@ -119,7 +123,73 @@ def _to_number(s: str) -> Optional[float]:
         return None
 
 
+SYMPY_TIMEOUT = float(os.environ.get("INDIBENCH_SYMPY_TIMEOUT", "5"))
+_SYMPY_POOL = None
+_SYMPY_LOCK = threading.Lock()
+_UNSAFE = re.compile(r"__|lambda|import|exec|eval|open|getattr|\bos\b|\bsys\b")
+
+
 def _sympy_equal(a: str, b: str) -> bool:
+    """Symbolic equivalence, run in a separate worker process with a time limit.
+
+    sympy can take minutes or forever on some model answers (towers such as ``2^{2^{100}}``,
+    huge factorials, nested radicals), and huge-integer arithmetic runs in C while holding the
+    GIL, so neither threads nor signals can interrupt it. A killed worker process can. Answers
+    that are very long or look like code are not parsed at all (``parse_expr`` evaluates its input).
+    """
+    if len(a) > 300 or len(b) > 300 or _UNSAFE.search(a) or _UNSAFE.search(b):
+        return False
+    if re.search(r"\d{40,}", a + " " + b):
+        return False
+    global _SYMPY_POOL
+    from concurrent.futures import TimeoutError as FutTimeout
+
+    with _SYMPY_LOCK:
+        try:
+            if _SYMPY_POOL is None:
+                import multiprocessing as mp
+                from concurrent.futures import ProcessPoolExecutor
+
+                _SYMPY_POOL = ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"))
+            fut = _SYMPY_POOL.submit(_sympy_equal_inproc, a, b)
+            return bool(fut.result(timeout=SYMPY_TIMEOUT + 20 if _first_call() else SYMPY_TIMEOUT))
+        except FutTimeout:
+            log.warning("sympy needed more than %.0fs to compare %r with %r; counted as not equal "
+                        "(INDIBENCH_SYMPY_TIMEOUT to change)", SYMPY_TIMEOUT, a[:80], b[:80])
+            _kill_sympy_pool()
+            return False
+        except Exception as e:  # broken pool, pickling problems...
+            log.debug("sympy worker failed (%s); counted as not equal", e)
+            _kill_sympy_pool()
+            return False
+
+
+_SYMPY_CALLS = [0]
+
+
+def _first_call() -> bool:
+    _SYMPY_CALLS[0] += 1
+    return _SYMPY_CALLS[0] == 1          # the first call also pays for starting the worker + importing sympy
+
+
+def _kill_sympy_pool() -> None:
+    global _SYMPY_POOL
+    pool, _SYMPY_POOL = _SYMPY_POOL, None
+    _SYMPY_CALLS[0] = 0
+    if pool is None:
+        return
+    for p in list(getattr(pool, "_processes", {}).values()):
+        try:
+            p.kill()
+        except Exception:
+            pass
+    try:
+        pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+
+
+def _sympy_equal_inproc(a: str, b: str) -> bool:
     try:
         import sympy
         from sympy.parsing.sympy_parser import (implicit_multiplication_application, parse_expr,

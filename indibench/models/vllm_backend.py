@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -103,7 +104,7 @@ class VLLMModel(BaseModel):
         convs = [self._to_openai(r) for r in requests]
         # one SamplingParams per request, so each answer gets its own token budget
         params = [self._params(gen, int(r.max_new_tokens or 512)) for r in requests]
-        chat_kwargs: Dict[str, Any] = {"use_tqdm": False}
+        chat_kwargs: Dict[str, Any] = {"use_tqdm": sys.stderr.isatty()}   # per-request progress on a terminal
         if gen.enable_thinking is not None:
             chat_kwargs["chat_template_kwargs"] = {"enable_thinking": gen.enable_thinking}
         if self.cfg.chat_template:

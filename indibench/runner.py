@@ -16,6 +16,7 @@ from indibench import __version__
 from indibench.config import BenchConfig, dump_config
 from indibench.data.loader import DatasetLoadError, sample_indices
 from indibench.gpumon import GPUMonitor, gpu_memory_used_gb, utilisation_hints
+from indibench.watchdog import Watchdog, activity, add_file_logging
 from indibench.languages import expand_language_filter
 from indibench.metrics import scores as M
 from indibench.models.base import BaseModel, load_model
@@ -124,6 +125,21 @@ class Evaluator:
 
     # ------------------------------------------------------------------ main
     def run(self) -> Dict[str, Any]:
+        os.makedirs(self.run_dir, exist_ok=True)
+        log_path = os.path.join(self.run_dir, "run.log")
+        fh = add_file_logging(log_path)
+        dog = Watchdog(log_path, self.cfg.run.heartbeat, self.cfg.run.stall_timeout).start()
+        log.info("indibench PID %d — detailed log: %s (to see where a run is stuck: kill -USR1 %d, then look "
+                 "at the end of run.log)", os.getpid(), log_path, os.getpid())
+        try:
+            return self._run()
+        finally:
+            dog.stop()
+            activity.stage, activity.detail, activity.task = "idle", "", ""
+            logging.getLogger().removeHandler(fh)
+            fh.close()
+
+    def _run(self) -> Dict[str, Any]:
         cfg = self.cfg
         os.makedirs(os.path.join(self.run_dir, "predictions"), exist_ok=True)
         dump_config(cfg, os.path.join(self.run_dir, "config.yaml"))
@@ -295,6 +311,7 @@ class Evaluator:
         t_inf = time.time()
         n_new = 0
         progress = _Progress(task.name, len(idx))
+        activity.set_task(task.name, len(idx))
         state = {"use_ll": use_ll}
 
         # Producer: decode rows, build docs and model requests (image decode/resize, prompt
@@ -453,7 +470,8 @@ class Evaluator:
     def _run_batch(self, task: Task, docs: List[Doc], reqs: list, use_ll: bool) -> List[Dict[str, Any]]:
         cfg, model = self.cfg, self.model
         if use_ll:
-            outs = model.loglikelihood(reqs)
+            with activity.step("score options", f"{len(reqs)} questions by log-likelihood"):
+                outs = model.loglikelihood(reqs)
             truncated = [False] * len(reqs)
             scored = [task.score_ll(d, o) for d, o in zip(docs, outs)]
             responses = [str([round(x[0], 3) for x in o]) for o in outs]
@@ -465,10 +483,19 @@ class Evaluator:
                 from concurrent.futures import ThreadPoolExecutor
 
                 workers = max(1, min(len(docs), int(cfg.run.score_workers or (os.cpu_count() or 2))))
-                with ThreadPoolExecutor(max_workers=workers) as ex:
+                with activity.step("score", f"{len(docs)} answers on {workers} workers"), \
+                        ThreadPoolExecutor(max_workers=workers) as ex:
                     scored = list(ex.map(lambda dx: task.score(dx[0], dx[1]), zip(docs, responses)))
             else:
-                scored = [task.score(d, x) for d, x in zip(docs, responses)]
+                scored = []
+                with activity.step("score", f"{len(docs)} answers"):
+                    for k, (d, x) in enumerate(zip(docs, responses)):
+                        activity.detail = f"answer {k + 1}/{len(docs)} (sample {d.id})"
+                        activity.touch()
+                        t0 = time.time()
+                        scored.append(task.score(d, x))
+                        if time.time() - t0 > 3:
+                            log.warning("[%s] scoring sample %s took %.0fs", task.name, d.id, time.time() - t0)
         out = []
         for d, r, resp, (pred, mets) in zip(docs, reqs, responses, scored):
             prompt_text = "\n".join(p["text"] for p in r.messages[-1]["content"] if p.get("type") == "text")
@@ -512,7 +539,12 @@ class Evaluator:
         budget = self._budget or task.token_budget(gen)
         for r in reqs:
             r.max_new_tokens = budget
-        res = model.generate_ex(reqs, gen)
+        self._batch_no = getattr(self, "_batch_no", 0) + 1
+        with activity.step("generate", f"batch {self._batch_no}: {len(reqs)} prompts, max_new_tokens {budget}"):
+            t0 = time.time()
+            res = model.generate_ex(reqs, gen)
+            log.debug("[%s] batch %d: %d prompts generated in %s", task.name, self._batch_no, len(reqs),
+                      fmt_duration(time.time() - t0))
         texts, trunc = [t for t, _ in res], [bool(f) for _, f in res]
         limit = int(gen.max_new_tokens_limit)
         ctx = model.context_length()
@@ -534,8 +566,12 @@ class Evaluator:
             if first_round:                      # count samples, not regeneration rounds
                 self._tok_stats["extended"] += len(todo)
                 first_round = False
+            log.info("[%s] %d answer(s) reached their token budget; regenerating them with up to %d tokens",
+                     task.name, len(todo), max(reqs[i].max_new_tokens for i in todo))
             try:
-                again = model.generate_ex([reqs[i] for i in todo], gen)
+                with activity.step("regenerate", f"{len(todo)} truncated answers, max_new_tokens "
+                                                  f"{max(reqs[i].max_new_tokens for i in todo)}"):
+                    again = model.generate_ex([reqs[i] for i in todo], gen)
             except Exception as e:   # e.g. OOM on a very long answer: keep the shorter output
                 log.warning("[%s] could not extend %d truncated answer(s): %s", task.name, len(todo), e)
                 break
@@ -583,6 +619,7 @@ class _Progress:
 
     def advance(self, n: int = 1) -> None:
         self.count += n
+        activity.progress(self.count)
         if self._p is not None:
             self._p.advance(self._t, n)
         elif time.time() - self._last > 30:
