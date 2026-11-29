@@ -63,8 +63,15 @@ class Doc:
     def __init__(self):
         self.blocks: List[Tuple[str, Any]] = []
 
-    def h(self, level: int, text: str, anchor: Optional[str] = None):
-        self.blocks.append(("h", (level, text, anchor)))
+    def h(self, level: int, text: str, anchor: Optional[str] = None, new_page: bool = False):
+        self.blocks.append(("h", (level, text, anchor, new_page)))
+
+    def open_card(self):
+        """Group the following blocks so a PDF page break does not split them (small units only)."""
+        self.blocks.append(("open", None))
+
+    def close_card(self):
+        self.blocks.append(("close", None))
 
     def p(self, text: str):
         if text:
@@ -79,9 +86,11 @@ class Doc:
         if items:
             self.blocks.append(("ul", list(items)))
 
-    def table(self, head: Sequence[str], rows: Sequence[Sequence[Any]], align: str = ""):
+    def table(self, head: Sequence[str], rows: Sequence[Sequence[Any]], align: str = "", compact: bool = False):
+        """align: one letter per column — l (left, no wrap), r (right, numeric), w (left, may wrap).
+        The first column always may wrap. compact = only as wide as its content."""
         if rows:
-            self.blocks.append(("table", (list(head), [list(map(_cell, r)) for r in rows], align)))
+            self.blocks.append(("table", (list(head), [list(map(_cell, r)) for r in rows], align, compact)))
 
     def code(self, text: str):
         self.blocks.append(("code", text))
@@ -90,6 +99,8 @@ class Doc:
     def markdown(self) -> str:
         out: List[str] = []
         for kind, v in self.blocks:
+            if kind in ("open", "close"):
+                continue
             if kind == "h":
                 out += ["#" * v[0] + " " + v[1], ""]
             elif kind == "p":
@@ -100,7 +111,7 @@ class Doc:
             elif kind == "ul":
                 out += [f"- {_md(i)}" for i in v] + [""]
             elif kind == "table":
-                head, rows, align = v
+                head, rows, align, _ = v
                 al = [("---:" if c == "r" else "---") for c in (align or "l" * len(head)).ljust(len(head), "l")]
                 out += ["| " + " | ".join(head) + " |", "|" + "|".join(al) + "|"]
                 out += ["| " + " | ".join(_md(str(c)).replace("|", "/") for c in r) + " |" for r in rows] + [""]
@@ -108,14 +119,19 @@ class Doc:
                 out += ["```", v, "```", ""]
         return "\n".join(out)
 
-    def html(self, title: str) -> str:
+    def html(self, title: str, subtitle: str = "") -> str:
         body: List[str] = []
         toc: List[str] = []
         for kind, v in self.blocks:
-            if kind == "h":
-                lvl, text, anchor = v
+            if kind == "open":
+                body.append("<div class='card'>")
+            elif kind == "close":
+                body.append("</div>")
+            elif kind == "h":
+                lvl, text, anchor, new_page = v
                 a = anchor or re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-                body.append(f"<h{lvl} id='{a}'>{_inline(text)}</h{lvl}>")
+                cls = " class='newpage'" if new_page else ""
+                body.append(f"<h{lvl} id='{a}'{cls}>{_inline(text)}</h{lvl}>")
                 if lvl == 2:
                     toc.append(f"<li><a href='#{a}'>{_inline(text)}</a></li>")
             elif kind == "p":
@@ -126,18 +142,25 @@ class Doc:
             elif kind == "ul":
                 body.append("<ul>" + "".join(f"<li>{_inline(i)}</li>" for i in v) + "</ul>")
             elif kind == "table":
-                head, rows, align = v
+                head, rows, align, compact = v
                 al = (align or "l" * len(head)).ljust(len(head), "l")
-                th = "".join(f"<th class='{'r' if al[i] == 'r' else ''}'>{_inline(h)}</th>" for i, h in enumerate(head))
-                trs = "".join("<tr>" + "".join(f"<td class='{'r' if al[i] == 'r' else ''}'>{_inline(str(c))}</td>"
+                cls = ["w" if i == 0 or al[i] == "w" else al[i] for i in range(len(head))]
+                th = "".join(f"<th class='{cls[i]}'>{_inline(h)}</th>" for i, h in enumerate(head))
+                trs = "".join("<tr>" + "".join(f"<td class='{cls[i]}'>{_inline(str(c))}</td>"
                                                for i, c in enumerate(r)) + "</tr>" for r in rows)
-                body.append(f"<table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table>")
+                tcls = " class='compact'" if compact else ""
+                body.append(f"<table{tcls}><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table>")
             elif kind == "code":
                 body.append(f"<pre>{html.escape(v)}</pre>")
-        # table of contents after the first heading
-        if toc and body:
-            body.insert(2, "<nav><b>Contents</b><ul>" + "".join(toc) + "</ul></nav>")
-        return _HTML.format(title=html.escape(title), body="\n".join(body))
+        # title block and contents
+        if body and body[0].startswith("<h1"):
+            head = body.pop(0)
+            meta = body.pop(0) if body and body[0].startswith("<p>") else ""
+            extra = body.pop(0) if body and body[0].startswith("<p>") and "baseline" in body[0] else ""
+            cover = f"<header class='titleblock'>{head}{meta}{extra}</header>"
+            nav = "<nav><b>Contents</b><ul>" + "".join(toc) + "</ul></nav>" if toc else ""
+            body = [cover, nav] + body
+        return _HTML.format(title=html.escape(title), running=html.escape(title), body="\n".join(body))
 
 
 def _cell(v: Any) -> str:
@@ -164,26 +187,71 @@ def _inline(text: str) -> str:
 _HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>{title}</title>
 <style>
-@page {{ size: A4; margin: 16mm 15mm; }}
-body {{ font-family: "Inter", "Segoe UI", "Noto Sans", "Noto Sans Tamil", Arial, sans-serif; color: #1d2330;
-       font-size: 10.2pt; line-height: 1.5; margin: 0; }}
+/* ---------- page (WeasyPrint and Chrome) ---------- */
+@page {{
+  size: A4; margin: 17mm 14mm 16mm 14mm;
+  @top-left {{ content: "{running}"; font: 7.5pt "Inter", "Noto Sans", Arial, sans-serif; color: #8a91a0; }}
+  @top-right {{ content: string(section, start); font: 7.5pt "Inter", "Noto Sans", Arial, sans-serif; color: #8a91a0; }}
+  @bottom-right {{ content: "Page " counter(page) " of " counter(pages);
+                  font: 7.5pt "Inter", "Noto Sans", Arial, sans-serif; color: #8a91a0; }}
+}}
+@page :first {{ @top-left {{ content: none; }} @top-right {{ content: none; }} }}
+html {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+
+/* ---------- base ---------- */
+body {{ font-family: "Inter", "Segoe UI", "Noto Sans", "Noto Sans Tamil", "Noto Sans Devanagari", Arial, sans-serif;
+       color: #1d2330; font-size: 10pt; line-height: 1.45; margin: 0; }}
 main {{ max-width: 190mm; margin: 0 auto; padding: 18px 10px 40px; }}
-h1 {{ font-size: 20pt; margin: 0 0 4px; }} h2 {{ font-size: 14pt; margin: 26px 0 6px; border-bottom: 2px solid #1d2330;
-      padding-bottom: 3px; page-break-after: avoid; }}
-h3 {{ font-size: 11.5pt; margin: 18px 0 4px; page-break-after: avoid; }} h4 {{ font-size: 10.5pt; margin: 12px 0 2px; }}
-p {{ margin: 4px 0 8px; }} ul {{ margin: 2px 0 10px 18px; padding: 0; }} li {{ margin-bottom: 3px; }}
-table {{ width: 100%; border-collapse: collapse; margin: 6px 0 12px; font-size: 9pt; page-break-inside: auto; }}
-th {{ text-align: left; font-size: 8.2pt; text-transform: uppercase; letter-spacing: .03em; color: #5b6475;
-      border-bottom: 1px solid #c9ced8; padding: 4px 5px; }}
-td {{ border-bottom: 1px solid #eef0f4; padding: 3px 5px; vertical-align: top; }}
-.r {{ text-align: right; white-space: nowrap; }}
-tr {{ page-break-inside: avoid; }}
-code {{ font-size: 8.8pt; background: #f1f2f5; padding: 0 3px; border-radius: 3px; }}
-pre {{ font-size: 8.2pt; background: #f6f7f9; padding: 8px; border-radius: 4px; white-space: pre-wrap; }}
-nav {{ background: #f6f7f9; border-radius: 6px; padding: 8px 14px; margin: 10px 0 14px; font-size: 9.4pt; }}
-nav ul {{ margin: 4px 0 0 0; padding: 0; list-style: none; columns: 2; }} nav a {{ color: #1f4f99; text-decoration: none; }}
-.ai {{ border-left: 3px solid #3b7be0; background: #f3f7ff; padding: 6px 10px; margin: 6px 0 12px; }}
-.ai span {{ color: #5b6475; font-size: 8.6pt; }} .ai p {{ margin: 4px 0; }}
+p {{ margin: 3px 0 7px; orphans: 3; widows: 3; }}
+ul {{ margin: 2px 0 9px 16px; padding: 0; }} li {{ margin-bottom: 2px; }}
+a {{ color: #1f4f99; text-decoration: none; }}
+
+.titleblock {{ border-bottom: 3px solid #1d2330; padding-bottom: 8px; margin-bottom: 10px; }}
+.titleblock h1 {{ font-size: 21pt; line-height: 1.15; margin: 0 0 6px; }}
+.titleblock p {{ color: #4a5263; margin: 2px 0; }}
+
+h2 {{ font-size: 14pt; margin: 22px 0 7px; padding-bottom: 3px; border-bottom: 2px solid #1d2330;
+      string-set: section content(); break-after: avoid; page-break-after: avoid; }}
+h3 {{ font-size: 11pt; margin: 14px 0 3px; break-after: avoid; page-break-after: avoid; }}
+h4 {{ font-size: 10pt; margin: 10px 0 2px; break-after: avoid; }}
+h3 code {{ background: none; padding: 0; color: #6b7385; font-weight: 400; font-size: 8.6pt; }}
+
+/* ---------- tables ---------- */
+table {{ width: 100%; border-collapse: collapse; margin: 5px 0 11px; font-size: 8.8pt; line-height: 1.3; }}
+table.compact {{ width: auto; min-width: 55%; }}
+thead {{ display: table-header-group; }}
+tr {{ break-inside: avoid; page-break-inside: avoid; }}
+th {{ text-align: left; font-size: 7.4pt; font-weight: 600; text-transform: uppercase; letter-spacing: .03em;
+      color: #5b6475; border-bottom: 1.2px solid #b9c0cc; padding: 4px 6px 3px; vertical-align: bottom; }}
+td {{ border-bottom: .6px solid #e6e9ef; padding: 3px 6px; vertical-align: top; }}
+tbody tr:nth-child(even) td {{ background: #fafbfc; }}
+th.r, td.r {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+th.l, td.l {{ white-space: nowrap; }}
+th.w, td.w {{ white-space: normal; }}
+td.w:first-child {{ min-width: 32mm; }}
+
+/* ---------- misc ---------- */
+code {{ font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 8.4pt; background: #f1f2f5;
+        padding: 0 2px; border-radius: 2px; }}
+pre {{ font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 7.4pt; line-height: 1.35;
+       background: #f6f7f9; padding: 8px 10px; border-radius: 4px; white-space: pre-wrap;
+       overflow-wrap: anywhere; word-break: break-all; }}
+nav {{ background: #f6f7f9; border-radius: 6px; padding: 8px 14px; margin: 8px 0 14px; font-size: 9.2pt;
+       break-inside: avoid; }}
+nav ul {{ margin: 4px 0 0 0; padding: 0; list-style: none; columns: 2; column-gap: 18px; }}
+nav li {{ margin: 1px 0; }}
+.ai {{ border-left: 3px solid #3b7be0; background: #f3f7ff; padding: 6px 10px; margin: 6px 0 12px;
+       break-inside: avoid; }}
+.ai span {{ color: #5b6475; font-size: 8.4pt; }} .ai p {{ margin: 4px 0; }}
+.card {{ break-inside: avoid; page-break-inside: avoid; border-top: .6px solid #e6e9ef; padding-top: 2px;
+         margin-top: 8px; }}
+.card h3 {{ margin-top: 6px; }}
+
+@media print {{
+  main {{ max-width: none; padding: 0; }}
+  .newpage {{ break-before: page; page-break-before: always; }}
+  nav a {{ color: #1d2330; }}
+}}
 </style></head><body><main>
 {body}
 </main></body></html>
@@ -283,7 +351,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
             + (["Δ vs baseline"] if a["has_baseline"] else []),
             [[x["label"], x["score"], x["band"], x["verdict"], len(x["tasks"]), x["n"]]
              + ([_delta(x.get("delta"))] if a["has_baseline"] else []) for x in a["areas"].values()],
-            "lrllrr" + ("r" if a["has_baseline"] else ""))
+            "lrlwrr" + ("r" if a["has_baseline"] else ""))
     kp = []
     if a["parity"] is not None:
         kp.append(f"Tamil vs English parity: <b>{a['parity']:.0f}%</b> — on the {a['parity_pairs']} benchmark(s) "
@@ -322,7 +390,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         "(chrF++, pass@1, …) are used as they are. 95% confidence intervals come from bootstrap resampling "
         f"({run.get('bootstrap', 1000)} resamples).")
     used = sorted({k for r in scored for k in (r["res"].get("metrics") or {})})
-    d.table(["Metric", "Meaning"], [[f"`{k}`", METRIC_INFO.get(k, "see the benchmark's paper")] for k in used])
+    d.table(["Metric", "Meaning"], [[f"`{k}`", METRIC_INFO.get(k, "see the benchmark's paper")] for k in used], "lw")
     d.p("Rating bands for skill scores: " + "; ".join(
         f"<b>{lab}</b> ≥ {lo} ({verdict.lower()})" for lo, lab, _, verdict in BANDS) + ".")
     hw = payload.get("hardware_notes") or []
@@ -331,7 +399,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         d.ul(hw)
 
     # 3 ---------------------------------------------------------------- areas
-    d.h(2, num("Results by capability"))
+    d.h(2, num("Results by capability"), new_page=True)
     cap_no = counter[0]
     sec = 0
     for key, x in a["areas"].items():
@@ -354,7 +422,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         d.table(["Benchmark", "Lang", "n", "Metric", "Raw score", "95% CI", "Chance", "Skill"],
                 [[r["label"], r["res"].get("lang") or "–", r["res"].get("n"), r["pm"], _fl(r["m"]["value"]), _ci(r["m"]),
                   _fl(r["res"].get("chance")), r["skill"]] for r in sorted(ts, key=lambda r: -(r["skill"] or 0))],
-                "llrlrlrr")
+                "llrlrrrr")
         d.ai(ai.section(f"area:{key}", f"the '{x['label']}' results"))
 
     # 4 ---------------------------------------------------------------- languages
@@ -374,7 +442,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
                 f"({ranked_l[0][2]:.0f}) and worst in {ranked_l[-1][0]} ({ranked_l[-1][2]:.0f}). Languages were "
                 "tested with different benchmark mixes, so compare the per-family table below for like-for-like "
                 "differences.")
-        d.table(["Language", "Benchmarks", "Mean skill", "Script fidelity %"], per, "lrrr")
+        d.table(["Language", "Benchmarks", "Mean skill", "Script fidelity %"], per, "lrrr", compact=True)
         fams: Dict[str, Dict[str, float]] = {}
         for r in scored:
             if r["res"].get("lang") and r["skill"] is not None:
@@ -394,7 +462,8 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         "confidence interval, and the sub-groups where the model did best and worst.")
     for r in sorted(scored, key=lambda r: (list(AREAS).index(r["area"]) if r["area"] in AREAS else 99, r["name"])):
         res, spec, m = r["res"], r["spec"], r["m"]
-        d.h(3, f"{r['label']} (`{r['name']}`)")
+        d.open_card()
+        d.h(3, f"{r['label']} `{r['name']}`")
         desc = res.get("description") or spec.get("description") or ""
         intro = (f"{desc.rstrip('.')}. " if desc else "") + f"Data: {_dataset(spec)}"
         intro += f"; {res.get('n')} of {res.get('n_total')} items evaluated" if res.get("n_total") else ""
@@ -417,7 +486,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         if len(mets) > 1:
             d.table(["Metric", "Value", "95% CI", "Better"],
                     [[k, _fl(v.get("value")), _ci(v), "higher" if v.get("higher_is_better", True) else "lower"]
-                     for k, v in mets.items()], "lrll")
+                     for k, v in mets.items()], "lrrl", compact=True)
         for key, groups in (res.get("breakdown") or {}).items():
             items = [(g, v["value"], v["n"]) for g, v in groups.items() if v.get("n", 0) >= 5] or \
                     [(g, v["value"], v["n"]) for g, v in groups.items()]
@@ -431,6 +500,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         notes = _task_notes(res)
         if notes:
             d.ul(notes)
+        d.close_card()
 
     # 6 ---------------------------------------------------------------- reliability
     d.h(2, num("Reliability of the answers"))
@@ -464,7 +534,7 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         d.table(["Benchmark", "Status", "Reason"],
                 [[r["name"], r["status"], (r["res"].get("error") or r["res"].get("skipped") or
                                            ("labels are hidden; predictions saved for leaderboard submission"
-                                            if r["status"] == "predict-only" else ""))[:160]] for r in bad])
+                                            if r["status"] == "predict-only" else ""))[:160]] for r in bad], "llw")
     d.ai(ai.section("reliability", "how trustworthy the scores are and what behaviour problems (truncation, "
                                    "wrong script, small samples) the run revealed"))
 
@@ -475,11 +545,14 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
         f"{fmt_duration(payload.get('model_load_s'))} to load the model and {fmt_duration(tsum)} for the "
         f"benchmarks. Hardware: {_hardware(env, payload)}.")
     slow = sorted(rows, key=lambda r: -((r["res"].get("timing") or {}).get("seconds") or 0))[:15]
-    d.table(["Benchmark", "Time", "Samples/s", "Batch", "GPU busy %", "Peak memory %"],
-            [[r["name"], fmt_duration((r["res"].get("timing") or {}).get("seconds")),
+    head = ["Benchmark", "Time", "Samples/s", "Batch", "GPU busy %", "Peak memory %"]
+    trows = [[r["name"], fmt_duration((r["res"].get("timing") or {}).get("seconds")),
               (r["res"].get("timing") or {}).get("samples_per_s"), r["res"].get("batch_size"),
               (r["res"].get("gpu") or {}).get("util_avg"), (r["res"].get("gpu") or {}).get("mem_peak_pct")]
-             for r in slow], "lrrrrr")
+             for r in slow]
+    keep = [0, 1] + [i for i in range(2, len(head)) if any(t[i] is not None for t in trows)]
+    d.table([head[i] for i in keep], [[t[i] for i in keep] for t in trows], "l" + "r" * (len(keep) - 1),
+            compact=len(keep) <= 4)
     if len(rows) > 15:
         d.p(f"The 15 slowest of {len(rows)} benchmarks are shown; `report.md` lists all of them.")
 
@@ -503,11 +576,11 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
           "points."] if run.get("limit") not in (None, "all") else []))
 
     # appendix -------------------------------------------------------------
-    d.h(2, "Appendix A. All benchmarks")
+    d.h(2, "Appendix A. All benchmarks", new_page=True)
     d.table(["Benchmark", "Area", "Lang", "n", "Metric", "Score", "95% CI", "Skill", "Time"],
             [[r["name"], AREAS.get(r["area"], {}).get("label", "–") if r["area"] else "–", r["res"].get("lang") or "–",
               r["res"].get("n"), r["pm"] or r["status"], _fl((r["m"] or {}).get("value")), _ci(r["m"]), r["skill"],
-              fmt_duration((r["res"].get("timing") or {}).get("seconds"))] for r in rows], "lllrlrlrr")
+              fmt_duration((r["res"].get("timing") or {}).get("seconds"))] for r in rows], "lwlrlrrrr")
     d.h(2, "Appendix B. Configuration and environment")
     d.code(json.dumps({"model": mc, "generation": gen, "run": {k: v for k, v in run.items()
                                                                if k not in ("task_files",)},
@@ -551,7 +624,7 @@ def _comparison(d: "Doc", num, payload, baseline, a, rows, base, ai) -> None:
     only_here = [r["name"] for r in rows if r["status"] == "scored" and r["name"] not in base]
     only_base = [n for n, b in base.items() if n not in {r["name"] for r in rows} and "error" not in b]
 
-    d.h(2, num(f"Comparison with {bname}"))
+    d.h(2, num(f"Comparison with {bname}"), new_page=True)
     when = (baseline.get("env", {}).get("time") or "")[:10]
     text = (f"This section compares **{name}** with the baseline **{bname}**"
             + (f" (run {when})" if when else "") + f". Both runs scored {len(cmp_)} benchmark(s) in common")
@@ -573,7 +646,8 @@ def _comparison(d: "Doc", num, payload, baseline, a, rows, base, ai) -> None:
         change = ("–" if dd is None else
                   f"{bx.get('band', '–')} → {x['band']}" if bx.get("band") != x["band"] else "same rating")
         rows_a.append([x["label"], x["score"], bx.get("score"), _delta(dd), change])
-    d.table(["Capability area", name[:28], bname[:28], "Δ", "Rating change"], rows_a, "lrrrl")
+    d.p(f"In the tables below, *This model* is {name} and *Baseline* is {bname}.")
+    d.table(["Capability area", "This model", "Baseline", "Δ", "Rating change"], rows_a, "lrrrl")
 
     sig_up = [c for c in cmp_ if c["sig"] and c["better"] > 0]
     sig_dn = [c for c in cmp_ if c["sig"] and c["better"] < 0]
@@ -605,7 +679,7 @@ def _comparison(d: "Doc", num, payload, baseline, a, rows, base, ai) -> None:
                   "sample sizes make this indicative only)")
     d.ul(kp)
 
-    d.table(["Benchmark", "Metric", name[:22], bname[:22], "Δ", "Δ skill", "Clear difference?"],
+    d.table(["Benchmark", "Metric", "This model", "Baseline", "Δ", "Δ skill", "Clear difference"],
             [[c["r"]["label"], c["r"]["pm"], _fl(c["r"]["m"]["value"]), _fl(c["bm"]["value"]), _delta(c["diff"]),
               _delta(c["skill_diff"]),
               "–" if c["sig"] is None else ("yes, better" if c["better"] > 0 else "yes, worse") if c["sig"] else "no"]
@@ -621,7 +695,7 @@ def _comparison(d: "Doc", num, payload, baseline, a, rows, base, ai) -> None:
                               _delta(statistics.fmean(c["skill_diff"] for c in cs))])
         if lrows:
             d.p("Mean skill per language over the shared benchmarks:")
-            d.table(["Language", "Benchmarks", name[:22], bname[:22], "Δ"], lrows, "lrrrr")
+            d.table(["Language", "Benchmarks", "This model", "Baseline", "Δ"], lrows, "lrrrr", compact=True)
     if only_here or only_base:
         d.ul(([f"Only in this run: {', '.join(only_here[:25])}" + (" …" if len(only_here) > 25 else "")]
               if only_here else []) +

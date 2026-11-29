@@ -447,8 +447,11 @@ libraries (`libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0`); a headless C
 used if WeasyPrint can't load. `indibench env` shows which engine will be used. Without either, the
 HTML is still written and a note explains what to install. Turn the automatic summary off with
 `--no-executive-summary`.
-[`docs/sample_executive_summary.pdf`](docs/sample_executive_summary.pdf) shows the summary layout,
-using synthetic scores.
+[`docs/sample_executive_summary.pdf`](docs/sample_executive_summary.pdf) and
+[`docs/sample_detailed_report.pdf`](docs/sample_detailed_report.pdf) (with a baseline) show the two
+layouts, using synthetic scores. The report PDF has running headers with the current section, page
+numbers ("Page 3 of 14"), table headers repeated across pages, and each benchmark's entry kept on
+one page.
 
 ## 8b. AI-drafted prose: configuring Gemini, OpenAI, Claude and other APIs
 
