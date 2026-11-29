@@ -7,7 +7,7 @@
     indibench check    tamil                   # can every task load & parse? (fast)
     indibench report   results/<run>
     indibench compare  results/run_a results/run_b
-    indibench summary  results/<run> [--baseline results/<other>] [--pdf]   # one-page executive summary
+    indibench summary  results/<run> [--kind summary|report|both] [--baseline results/<other>]   # HTML + PDF
     indibench env                              # GPU info + recommended settings
     indibench init-config my.yaml
 """
@@ -88,7 +88,8 @@ _DEFAULT_TEXT = {
 
 # Help for options that were defined without one (so that their default is shown too).
 _HELP = {
-    "--backend": "hf | vllm | openai | dummy", "--dtype": "bfloat16 | float16 | float32 | auto",
+    "--backend": "hf | vllm | openai | ollama | lmstudio | dummy (ollama/lmstudio = openai backend pointed at "
+                 "the local server)", "--dtype": "bfloat16 | float16 | float32 | auto",
     "--max-model-len": "context window (prompt + answer) in tokens",
     "--max-images": "images per prompt; extra images are dropped",
     "--concurrency": "openai backend: requests in flight", "--system-prompt": "system message for every prompt",
@@ -103,8 +104,7 @@ _HELP = {
     "--lang": "filter by language", "--tag": "filter by tag", "--task-file": "extra task-spec YAML (repeatable)",
     "--json": "print JSON", "-n": "number of samples", "--rows": "rows to load per task",
     "--languages": "filter by language", "--text-only": "skip vision tasks", "--exclude": "drop tasks",
-    "--narrative-api-base": "endpoint for --narrative-model",
-    "--narrative-api-key-env": "environment variable with the API key", "--format": "html | md",
+    "--format": "executive summary format: html | md (the detailed report always writes both)",
 }
 
 
@@ -142,6 +142,8 @@ class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
             return h
         if d in (None, "") and _DEFAULT_TEXT.get(action.dest):
             return f"{h} [default: {_DEFAULT_TEXT[action.dest]}]".strip()
+        if isinstance(action, argparse.BooleanOptionalAction):
+            return f"{h} [default: {'on' if d else 'off'}]".strip()
         if action.nargs == 0:                     # flags: is this behaviour on by default?
             const = getattr(action, "const", True)
             if action.__class__.__name__ in ("_StoreTrueAction",):
@@ -166,7 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("-c", "--config", help="YAML config file (CLI flags override it)")
     g = r.add_argument_group("model")
     g.add_argument("-m", "--model", dest="model.name_or_path", help="HF model id / local path / API model name")
-    g.add_argument("-b", "--backend", dest="model.backend", choices=["hf", "vllm", "openai", "dummy"])
+    g.add_argument("-b", "--backend", dest="model.backend", choices=["hf", "vllm", "openai", "ollama", "lmstudio", "dummy"],
+                   metavar="BACKEND")
     g.add_argument("--dtype", dest="model.dtype")
     g.add_argument("--quantization", dest="model.quantization", help="4bit|8bit (hf, bitsandbytes) or awq|gptq|fp8 (vllm)")
     g.add_argument("--attn", dest="model.attn_implementation", help="sdpa|flash_attention_2|eager")
@@ -224,6 +227,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="batches prepared ahead on a CPU thread while the GPU works")
     g.add_argument("--no-gpu-monitor", dest="run.gpu_monitor", action="store_const", const=False,
                    help="do not sample GPU utilisation during the run")
+    g.add_argument("--detailed-report", dest="run.detailed_report", action="store_const", const=True,
+                   help="also write detailed_report.md/.html at the end of the run (rule-based text; for AI-drafted "
+                        "prose run `indibench summary RUN --kind report --llm-model ...` afterwards)")
+    g.add_argument("--no-executive-summary", dest="run.executive_summary", action="store_const", const=False,
+                   help="do not write executive_summary.html at the end of the run")
+    g.add_argument("--no-pdf", dest="run.pdf", action="store_const", const=False,
+                   help="write the end-of-run summary/report as HTML only (no PDF)")
     g.add_argument("--num-fewshot", dest="run.num_fewshot", type=int)
     g.add_argument("--mcq-mode", dest="run.mcq_mode", choices=["generate", "loglikelihood"])
     g.add_argument("--instruction-lang", dest="run.instruction_lang", choices=["en", "native"])
@@ -278,16 +288,41 @@ def build_parser() -> argparse.ArgumentParser:
         if a.dest and "." in a.dest and a.metavar is None and a.nargs != 0 and a.const is None:
             a.metavar = a.dest.split(".")[-1].upper()
 
-    sm = sub.add_parser("summary", formatter_class=_HelpFormatter, help="one-page executive summary (HTML/PDF/Markdown) for business readers")
-    sm.add_argument("run_dir", help="run folder or results.json")
+    sm = sub.add_parser("summary", formatter_class=_HelpFormatter,
+                        help="executive summary (one page) and/or detailed report for a finished run",
+                        description="Write the one-page executive summary, the detailed report, or both, for a "
+                                    "finished run.\n\nOptional AI-drafted prose: pass --llm-model (and "
+                                    "--llm-provider unless the model name gives it away). Examples:\n"
+                                    "  indibench summary RUN --kind both --llm-provider gemini --llm-model gemini-2.5-flash\n"
+                                    "  indibench summary RUN --kind report --llm-model claude-sonnet-5-5\n"
+                                    "  indibench summary --list-models --llm-provider gemini\n"
+                                    "See README §8b for every provider.")
+    sm.add_argument("run_dir", nargs="?", help="run folder or results.json")
+    sm.add_argument("--kind", choices=["summary", "report", "both"], default="summary",
+                    help="summary = one-page executive summary; report = detailed report with descriptive text "
+                         "and tables; both")
     sm.add_argument("-b", "--baseline", help="another run to compare against (shows deltas per capability)")
-    sm.add_argument("-o", "--output-dir", help="where to write (default: the run folder)")
+    sm.add_argument("-o", "--output-dir", help="where to write [default: the run folder]")
     sm.add_argument("--title", help="page title")
     sm.add_argument("--format", choices=["html", "md"], default="html")
-    sm.add_argument("--pdf", action="store_true", help="also render a PDF (WeasyPrint or headless Chrome)")
-    sm.add_argument("--narrative-model", help="optional: OpenAI-compatible model to draft the lead paragraph")
-    sm.add_argument("--narrative-api-base", default="http://localhost:8000/v1")
-    sm.add_argument("--narrative-api-key-env", default="OPENAI_API_KEY")
+    sm.add_argument("--pdf", action=argparse.BooleanOptionalAction, default=True,
+                    help="also render PDFs (WeasyPrint, else headless Chrome/Chromium); --no-pdf to skip")
+    lg = sm.add_argument_group("AI-drafted prose (optional)")
+    lg.add_argument("--llm-model", "--narrative-model", dest="llm_model", metavar="MODEL",
+                    help="model id, e.g. gemini-2.5-flash, gpt-4.1-mini, claude-sonnet-5-5, or a local model name")
+    lg.add_argument("--llm-provider", choices=sorted(["openai", "gemini", "anthropic", "claude", "openrouter", "groq",
+                                                      "together", "mistral", "deepseek", "ollama", "lmstudio", "local"]),
+                    metavar="PROVIDER",
+                    help="openai | gemini | anthropic (claude) | openrouter | groq | together | mistral | deepseek | "
+                         "ollama | lmstudio | local. Sets the base URL and key variable. Default: inferred from --llm-api-base or the model "
+                         "name (gemini-* -> gemini, claude-* -> anthropic, gpt-*/o* -> openai), else local")
+    lg.add_argument("--llm-api-base", "--narrative-api-base", dest="llm_api_base", metavar="URL",
+                    help="override the base URL, e.g. http://localhost:8000/v1 [default: the provider's]")
+    lg.add_argument("--llm-api-key-env", "--narrative-api-key-env", dest="llm_api_key_env", metavar="VAR",
+                    help="environment variable holding the key [default: the provider's, e.g. GEMINI_API_KEY]")
+    lg.add_argument("--llm-max-tokens", type=int, default=4096, metavar="N",
+                    help="output budget per call; thinking models need room for hidden reasoning")
+    lg.add_argument("--list-models", action="store_true", help="print the model ids the provider offers and exit")
 
     ev = sub.add_parser("env", formatter_class=_HelpFormatter, help="show GPU / library info, capability checks and model-fit advice")
     ev.add_argument("-m", "--model", help="model id to check memory fit for, e.g. Qwen/Qwen2.5-VL-7B-Instruct")
@@ -471,26 +506,69 @@ def cmd_report(args) -> int:
     return 0
 
 
+PDF_HINT = ("note: no PDF engine available, wrote HTML only. Install WeasyPrint and its libraries "
+            "(sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 && pip install weasyprint), "
+            "or Chrome/Chromium; or open the HTML and use Print > Save as PDF. --no-pdf silences this.")
+
+
+def _llm_client(args):
+    from indibench.llm_client import LLMClient
+
+    return LLMClient(model=args.llm_model or "", provider=args.llm_provider, api_base=args.llm_api_base,
+                     api_key_env=args.llm_api_key_env, max_tokens=args.llm_max_tokens)
+
+
 def cmd_summary(args) -> int:
+    from indibench.llm_client import LLMError
     from indibench.summary import analyse, llm_narrative, load_payload, write_executive_summary
 
+    if args.list_models:
+        try:
+            client = _llm_client(args)
+            print(f"# {client.describe()}")
+            print("\n".join(client.list_models()))
+            return 0
+        except (LLMError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+    if not args.run_dir:
+        print("error: give a run folder (or --list-models)", file=sys.stderr)
+        return 2
     payload = load_payload(args.run_dir)
     baseline = load_payload(args.baseline) if args.baseline else None
     out_dir = args.output_dir or (args.run_dir if os.path.isdir(args.run_dir) else os.path.dirname(args.run_dir))
-    story = None
-    if args.narrative_model:
+
+    client = None
+    if args.llm_model:
         try:
-            story = llm_narrative(analyse(payload, baseline), payload.get("model", {}).get("name", "model"),
-                                  args.narrative_api_base, args.narrative_model, args.narrative_api_key_env)
-            if story:
-                story += " <i style='color:#7b8293'>(AI-drafted from the scores below)</i>"
-        except Exception as e:
-            print(f"warning: narrative model failed ({e}); using the rule-based summary", file=sys.stderr)
-    path = write_executive_summary(payload, out_dir, baseline, args.title, args.format, args.pdf, story)
-    if args.pdf and not path.endswith(".pdf"):
-        print("note: no PDF engine found (pip install weasyprint, or install chromium); open the HTML and "
-              "use Print > Save as PDF — the page is laid out for one A4 sheet.", file=sys.stderr)
-    print(path)
+            client = _llm_client(args)
+            print(f"AI prose from {client.describe()}", file=sys.stderr)
+        except (LLMError, ValueError) as e:
+            print(f"warning: {e}; writing rule-based text only", file=sys.stderr)
+
+    written = []
+    if args.kind in ("summary", "both"):
+        story = None
+        if client:
+            try:
+                story = llm_narrative(analyse(payload, baseline), payload.get("model", {}).get("name", "model"), client)
+                if story:
+                    story += " <i style='color:#7b8293'>(AI-drafted from the scores below)</i>"
+            except Exception as e:
+                print(f"warning: AI summary failed: {e}\n         using the rule-based summary", file=sys.stderr)
+        path = write_executive_summary(payload, out_dir, baseline, args.title, args.format, args.pdf, story)
+        written.append(path)
+        if args.pdf and args.format == "html" and not path.endswith(".pdf"):
+            print(PDF_HINT, file=sys.stderr)
+    if args.kind in ("report", "both"):
+        from indibench.detailed_report import write_detailed_report
+
+        paths = write_detailed_report(payload, out_dir, baseline, args.title if args.kind == "report" else None,
+                                      args.pdf, client)
+        written += paths
+        if args.pdf and not paths[-1].endswith(".pdf") and args.kind == "report":
+            print(PDF_HINT, file=sys.stderr)
+    print("\n".join(written))
     return 0
 
 
@@ -512,6 +590,12 @@ def cmd_env(args) -> int:
 
     info = environment_info()
     print(json.dumps(info, indent=2))
+    from indibench.summary import pdf_engine
+
+    eng = pdf_engine()
+    print(f"\nPDF reports: {eng}" if eng else
+          "\nPDF reports: NO ENGINE -> HTML only. Fix: sudo apt install libpango-1.0-0 libpangoft2-1.0-0 "
+          "libharfbuzz-subset0 && pip install weasyprint")
     gpus = detect_gpus()
     if not gpus:
         print("\nNo CUDA GPU visible to PyTorch. Check `nvidia-smi`, the driver (>= 580 for CUDA 13 wheels) "

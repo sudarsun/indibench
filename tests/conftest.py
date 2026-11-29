@@ -119,3 +119,20 @@ def tiny_llava(tmp_path_factory):
     return str(out)
 
 
+
+
+
+@pytest.fixture(autouse=True)
+def _no_pdf_rendering(monkeypatch, request):
+    """PDF rendering is on by default; skip the (slow) engine in tests unless a test asks for it."""
+    if "real_pdf" in request.keywords:
+        return
+    import indibench.detailed_report as dr
+    import indibench.summary as sm
+
+    monkeypatch.setattr(sm, "html_to_pdf", lambda html_path, pdf_path: None)
+    monkeypatch.setattr(dr, "html_to_pdf", lambda html_path, pdf_path: None)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_pdf: render PDFs with the installed engine instead of skipping it")

@@ -86,6 +86,7 @@ sudo apt-get install "${APT_Y[@]}" \
   "linux-headers-$(uname -r)" dkms ubuntu-drivers-common \
   python3-venv python3-dev \
   fonts-noto-core libraqm0 \
+  libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
   htop nvtop tmux
 
 # ------------------------------------------------------------------ 2. NVIDIA driver
@@ -240,7 +241,7 @@ PY="$REPO_DIR/$VENV/bin/python"
 # ------------------------------------------------------------------ 5. PyTorch + indibench
 log "Installing PyTorch (CUDA 13 wheels from PyPI) and indibench[hf,quant,dev]"
 uv pip install --python "$PY" torch torchvision
-uv pip install --python "$PY" -e ".[hf,quant,api,dev,math]" fonttools
+uv pip install --python "$PY" -e ".[hf,quant,api,dev,math,pdf]" fonttools
 
 if [[ "$FLASH_ATTN" == "auto" ]]; then
   if (( CC_MAJOR >= 8 )); then FLASH_ATTN=yes; else FLASH_ATTN=no; fi
@@ -259,7 +260,7 @@ if [[ $WITH_VLLM -eq 1 ]]; then
   log "Creating $VENV_VLLM with vLLM"
   uv venv --python "$PY_VER" "$VENV_VLLM" --allow-existing
   uv pip install --python "$VENV_VLLM/bin/python" vllm --torch-backend=auto
-  uv pip install --python "$VENV_VLLM/bin/python" -e ".[api]"
+  uv pip install --python "$VENV_VLLM/bin/python" -e ".[api,pdf]"
   if (( CC_MAJOR < 8 )); then
     warn "Turing GPU: vLLM runs in fp16 with fallback attention kernels; some models may not start. Use --backend hf if so."
   fi

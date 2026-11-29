@@ -79,9 +79,11 @@ What indibench does at start-up:
 sudo apt update && sudo apt full-upgrade -y
 sudo apt install -y build-essential git curl wget ca-certificates pkg-config gnupg \
     linux-headers-$(uname -r) dkms ubuntu-drivers-common python3-venv python3-dev \
-    fonts-noto-core libraqm0 htop nvtop tmux
+    fonts-noto-core libraqm0 libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 htop nvtop tmux
 ```
 
+`libpango-1.0-0`, `libpangoft2-1.0-0` and `libharfbuzz-subset0` are needed by WeasyPrint, which renders
+the executive summary and detailed report as PDF (on by default).
 `fonts-noto-core` and `libraqm0` are needed by the synthetic Tamil/Indic OCR task. They provide the
 Indic-script fonts and the shaping library that renders conjuncts correctly.
 
@@ -216,7 +218,7 @@ cd indibench
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install torch torchvision                          # PyPI wheels = CUDA 13.x
-uv pip install -e ".[hf,quant,api,dev,math]" fonttools
+uv pip install -e ".[hf,quant,api,dev,math,pdf]" fonttools
 ```
 
 FlashAttention-2 works on **RTX 3090/4090, L40S, A100, H100 and H200**; skip it on a 2080 Ti:
@@ -258,7 +260,7 @@ environment:
 ```bash
 uv venv --python 3.12 .venv-vllm
 uv pip install --python .venv-vllm/bin/python vllm --torch-backend=auto
-uv pip install --python .venv-vllm/bin/python -e ".[api]"
+uv pip install --python .venv-vllm/bin/python -e ".[api,pdf]"
 source .venv-vllm/bin/activate     # use this env for --backend vllm
 ```
 
@@ -329,4 +331,6 @@ or shard a large model across GPUs with `--set model.tensor_parallel_size=2` (vL
 | A GPU driving the desktop has ~1 GB less free memory | Run headless (`sudo systemctl set-default multi-user.target`), use the iGPU for the display, or lower `--gpu-mem-util` for vLLM. |
 | flash-attn build fails | Not needed: indibench falls back to SDPA. To build it, install the CUDA toolkit (§3) with the same major version as `torch.version.cuda`. |
 | vLLM fails at start-up on a 2080 Ti | Known sm_75 limitations for some architectures. Use `--backend hf`, or try `--set model.enforce_eager=true`. |
+| `indibench env` says *PDF reports: NO ENGINE*, or runs warn "No PDF engine available" | Install WeasyPrint's libraries and package: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 && uv pip install weasyprint`. Or pass `--no-pdf`. |
+| PDF shows boxes instead of Tamil letters | A Tamil font is missing: `sudo apt install fonts-noto-core`. |
 | Indic OCR images show broken conjuncts | `libraqm0` or a Noto font is missing. Run `sudo apt install libraqm0 fonts-noto-core`. |

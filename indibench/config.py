@@ -20,7 +20,7 @@ class ImageConfig:
 
 @dataclass
 class ModelConfig:
-    backend: str = "hf"                          # hf | vllm | openai | dummy
+    backend: str = "hf"                          # hf | vllm | openai | ollama | lmstudio | dummy
     name_or_path: str = ""
     revision: Optional[str] = None
     processor_name_or_path: Optional[str] = None
@@ -105,6 +105,8 @@ class RunConfig:
     trust_remote_code: Optional[bool] = None           # datasets: run Hub loading scripts (needs datasets<4)
     allow_code_execution: bool = False                 # code tasks (HumanEval/MBPP) run model-written code
     executive_summary: bool = True                     # write executive_summary.html (one page) after the run
+    detailed_report: bool = False                      # also write detailed_report.md/.html (rule-based text)
+    pdf: bool = True                                   # also render the summary/report as PDF
     streaming: Optional[bool] = None                   # force streaming dataset loading for all tasks
     max_input_chars: Optional[int] = None              # truncate very long contexts (summarisation)
     log_level: str = "INFO"
@@ -294,7 +296,7 @@ def load_config(
         profile = None
         user["hardware_profile"] = None
     backend = _get_path(user, "model.backend") or ModelConfig().backend
-    if profile == "auto" and backend in ("openai", "dummy"):
+    if profile == "auto" and backend in ("openai", "dummy") + tuple(LOCAL_SERVERS):
         profile = None          # the GPU (if any) is not ours to size
         user["hardware_profile"] = None
     if profile == "auto":
@@ -317,9 +319,19 @@ def load_config(
             _set_path(user, "run.trust_remote_code", top_trc)
 
     data = _deep_merge(data, user)
+    # ollama / lmstudio = the openai backend pointed at that local server
+    b = _get_path(data, "model.backend")
+    if isinstance(b, str) and b.lower() in LOCAL_SERVERS:
+        _set_path(data, "model.backend", "openai")
+        if not _get_path(user, "model.api_base"):
+            _set_path(data, "model.api_base", LOCAL_SERVERS[b.lower()])
     cfg = _from_dict(BenchConfig, data)
     _validate(cfg)
     return cfg
+
+
+LOCAL_SERVERS = {"ollama": "http://localhost:11434/v1", "lmstudio": "http://localhost:1234/v1",
+                 "lm-studio": "http://localhost:1234/v1"}
 
 
 def _validate(cfg: BenchConfig) -> None:

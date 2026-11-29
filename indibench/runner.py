@@ -186,10 +186,21 @@ class Evaluator:
             try:
                 from indibench.summary import write_executive_summary
 
-                path = write_executive_summary(payload, self.run_dir)
+                path = write_executive_summary(payload, self.run_dir, pdf=cfg.run.pdf)
                 log.info("Executive summary: %s", path)
+                if cfg.run.pdf and not path.endswith(".pdf"):
+                    log.warning("No PDF engine available; wrote HTML only. Install WeasyPrint (see docs/SETUP_UBUNTU.md "
+                                "§4) or Chrome/Chromium, or run with --no-pdf.")
             except Exception as e:  # never fail a finished run because of the report
                 log.warning("Could not build executive summary: %s", e)
+        if cfg.run.detailed_report:
+            try:
+                from indibench.detailed_report import write_detailed_report
+
+                paths = write_detailed_report(payload, self.run_dir, pdf=cfg.run.pdf)
+                log.info("Detailed report: %s", paths[-1])
+            except Exception as e:
+                log.warning("Could not build detailed report: %s", e)
         return payload
 
     def _after_task(self, name: str, res: Optional[Dict[str, Any]]) -> None:

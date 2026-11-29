@@ -20,12 +20,14 @@ GPU**:
   * **Vision:** MMMU, MathVista, ChartQA, DocVQA, TextVQA, OCRBench, AI2D, ScienceQA, MMBench,
     POPE, MME, CVQA and **DRISHTIKON** (Indian culture from images), plus Indic-script OCR and
     cross-lingual POPE probes of our own.
-* **A one-page executive summary for business readers** is written after every run, and can also be
-  produced from any finished run (§8a).
+* **A one-page executive summary for business readers** is written after every run. A **detailed
+  report** with descriptive text and tables is available on demand. AI-drafted prose can come from
+  Gemini, OpenAI, Claude or any OpenAI-compatible API (§8a, §8b).
 * **You choose how many samples to run.** Use `--limit 200`, `--limit 0.1` or `--limit all`. Sampling
   is deterministic (seeded) and can be *stratified* so that small runs still cover every MILU subject.
-* **Four backends.** `hf` (transformers, with optional 4/8-bit), `vllm` (highest throughput),
-  `openai` (any OpenAI-compatible server) and `dummy` (offline pipeline checks).
+* **Backends.** `hf` (transformers, with optional 4/8-bit), `vllm` (highest throughput),
+  `openai` (any OpenAI-compatible server), `ollama` and `lmstudio` (local servers, see §8c) and
+  `dummy` (offline pipeline checks).
 * **Configuration from the CLI, YAML, or both.** Precedence is defaults < YAML < CLI flags <
   `--set key=value`.
 * **Indic-aware scoring.** Normalisation handles danda, ZWJ and native digits. Metrics include
@@ -56,7 +58,8 @@ On a machine that already has a driver ≥ 580:
 ```bash
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install torch torchvision
-uv pip install -e ".[hf,quant]"                       # transformers backend + bitsandbytes 4/8-bit
+sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0   # for PDF reports (WeasyPrint)
+uv pip install -e ".[hf,quant,pdf]"                   # transformers backend + bitsandbytes 4/8-bit + PDF
 uv pip install flash-attn --no-build-isolation        # optional; Ampere or newer (3090/4090/L40S/A100/H100/H200), not 2080 Ti
 # vLLM: put it in its own venv (it pins its own torch), see docs/SETUP_UBUNTU.md
 ```
@@ -109,7 +112,7 @@ caps the samples per task.
 | `check TASKS` | Load a few rows of each task and parse them. Use it to catch gated or broken datasets before a long GPU run. |
 | `report RUN_DIR` | Re-render `report.md` / `summary.csv`. |
 | `compare RUN...` | Side-by-side primary metrics with deltas. |
-| `summary RUN [--baseline RUN] [--pdf]` | One-page executive summary (HTML, PDF or Markdown) for business readers. |
+| `summary RUN [--kind summary\|report\|both] [--baseline RUN] [--no-pdf] [--llm-model M]` | One-page executive summary and/or the detailed report, optionally with AI-drafted prose (§8a, §8b). |
 | `env [-m MODEL] [--quantization 4bit]` | GPU capabilities (bf16 / FA2 / FP8), driver, auto profile and a memory-fit verdict for a model. |
 | `init-config PATH` | Write an annotated example YAML. |
 
@@ -377,45 +380,205 @@ when it was still cut off. The log warns when answers stayed truncated.
 * The log shows the GPU memory in use after each benchmark next to the value after model load,
   and warns if more than 2 GB stays allocated. `results.json` records it as `gpu_mem_after_gb`.
 
-## 8a. Executive summary for business readers
+## 8a. Executive summary and detailed report
 
-Every run writes `executive_summary.html` to its run folder. This is a single A4 page meant for
-people who will never open `results.json`. You can also build one from any finished run, optionally
-comparing it against another run:
+Two documents are generated from `results.json`, for different readers:
+
+| | Executive summary | Detailed report |
+|---|---|---|
+| For | decision makers | engineers, reviewers, anyone who needs the full picture |
+| Length | one A4 page | 10–40 pages, depending on the number of benchmarks |
+| Files | `executive_summary.html` + `.pdf` (or `.md`) | `detailed_report.md`, `.html` + `.pdf` |
+| Written | automatically after every run | on request, or after every run with `--detailed-report` |
+| With `--baseline` | Δ column per capability | a full comparison section (below), plus Δ in every table |
 
 ```bash
-indibench summary results/<run>                                # HTML in the run folder
-indibench summary results/<run> --baseline results/<other_run> --pdf
-indibench summary results/<run> --format md                    # paste into email / Confluence
-indibench summary results/<run> --narrative-model <model> --narrative-api-base http://localhost:8000/v1
+indibench summary results/<run>                                   # executive summary, HTML + PDF
+indibench summary results/<run> --kind report                     # detailed report, MD + HTML + PDF
+indibench summary results/<run> --kind both --baseline results/<other_run>   # compare with another run
+indibench summary results/<run> --kind both --no-pdf              # HTML only
+indibench summary results/<run> --format md                       # summary as Markdown for email / Confluence
+indibench run ... --detailed-report                               # write the report at the end of a run
 ```
 
-The page contains:
+**The executive summary** contains headline KPIs (overall score, Tamil score, Tamil-vs-English
+parity, how much evidence the scores rest on); a scorecard of nine capability areas (Tamil
+understanding, Tamil writing & translation, other Indian languages, Indian context, English, math
+& science, programming, vision & documents, safety & reliability), each with a 0–100 score, a rating
+(Strong, Good, Limited, Weak) and a verdict such as "Usable with human review"; and rule-based
+strengths, watch-outs and recommendations. With `--baseline`, a Δ column shows the change.
 
-* **Headline KPIs:** overall score, Tamil score, Tamil-vs-English parity on the same tests, and how
-  much evidence the scores rest on (number of tests, questions and the typical margin of error).
-* **A capability scorecard** with nine business areas: Tamil understanding, Tamil writing &
-  translation, other Indian languages, Indian context, English, math & science, programming,
-  vision & documents, and safety & reliability. Each area gets a 0–100 score, a rating (Strong,
-  Good, Limited or Weak) and a plain-language verdict ("Ready for production use", "Usable with
-  human review", "Pilot only", "Not recommended yet"). With `--baseline`, a Δ column shows the
-  change against the other run.
-* **Strengths, watch-outs and recommendations.** These are generated by rules from the numbers. For
-  example: Tamil text that keeps drifting into English, a Tamil-vs-English gap, areas not tested
-  in this run, or sample sizes too small for a final decision.
+**The detailed report** explains the whole exercise in prose, with the fact tables next to the text:
 
-How the scores are calculated:
+1. **Overview**: overall result and rating, the capability scorecard, parity, script fidelity and
+   statistical precision.
+2. **Comparison with the baseline** (only with `--baseline`): overall and per-area scores side by side
+   with rating changes; per benchmark, both scores, the difference and whether it is a clear
+   difference (non-overlapping 95% CIs) or within noise; the largest gains and drops; per-language
+   averages; Tamil parity and script fidelity; run time; and the benchmarks run in only one of the
+   two runs, which are left out of the like-for-like figures.
+3. **What was tested and how**: task selection, sampling, prompts, decoding and output length,
+   scoring method, a glossary of every metric used, and automatic hardware adjustments.
+4. **Results by capability**: per area, what it covers and why it matters, its score and rating,
+   best and worst benchmark, change against the baseline, and a table of raw score, 95% CI, chance
+   level and skill score per benchmark.
+5. **Results by language**: mean skill and script fidelity per language, and a family × language
+   table for like-for-like comparisons.
+6. **Benchmark details**: per benchmark, what it measures, the dataset and sample size, all
+   metrics with CIs, the comparison with chance and with the baseline, and the best and weakest
+   sub-groups (subjects, domains, categories).
+7. **Reliability**: answers that hit the length limit or looped, wrong-script output, small samples,
+   and benchmarks that failed, were skipped or are predict-only.
+8. **Run time and hardware**: total time, the slowest benchmarks, throughput and GPU use.
+9. **Recommendations**, 10. **Limitations**, and appendices with every benchmark and the full
+   configuration.
+
+How the scores are calculated (both documents):
 
 * **Skill scores** rescale multiple-choice accuracy so that random guessing scores 0 and a perfect
   result scores 100. Without this, a 25% score on a 4-option test would look like partial success.
 * Error rates such as OCR CER are inverted. Other measures (chrF++, pass@1) are used as they are.
-* The page contains no AI-written text unless you pass `--narrative-model`. That option sends only
-  the computed scores to the model, and the resulting paragraph is labelled as AI-drafted.
+* All text is generated by rules from the numbers, so it is reproducible and needs no API. AI-drafted
+  prose is opt-in (§8b) and always labelled.
 
-`--pdf` uses WeasyPrint or a headless Chrome/Chromium if one is installed. Otherwise, open the HTML
-and use Print → Save as PDF. Turn the automatic summary off with `--set run.executive_summary=false`.
-[`docs/sample_executive_summary.pdf`](docs/sample_executive_summary.pdf) shows the layout, using
-synthetic scores.
+**PDFs are written by default**, both after a run and by `indibench summary`; `--no-pdf` turns them
+off. They are rendered with WeasyPrint, which the setup script installs together with its system
+libraries (`libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0`); a headless Chrome/Chromium is
+used if WeasyPrint can't load. `indibench env` shows which engine will be used. Without either, the
+HTML is still written and a note explains what to install. Turn the automatic summary off with
+`--no-executive-summary`.
+[`docs/sample_executive_summary.pdf`](docs/sample_executive_summary.pdf) shows the summary layout,
+using synthetic scores.
+
+## 8b. AI-drafted prose: configuring Gemini, OpenAI, Claude and other APIs
+
+With `--llm-model`, `indibench summary` asks an LLM to write the summary's lead paragraph and,
+for the detailed report, an "Interpretation" paragraph for the overview, each capability area,
+languages, reliability and recommendations. The LLM receives only the computed scores (no
+prompts, answers or data). Its text is labelled as AI-drafted, and if the call fails the
+rule-based text is used and the error is printed.
+
+Three settings tell indibench which API to call:
+
+| Option | Meaning |
+|---|---|
+| `--llm-provider` | Preset that sets the base URL, the API-key variable and the request format. If you leave it out, it is inferred from `--llm-api-base`, then from the model name (`gemini-*` → gemini, `claude-*` → anthropic, `gpt-*`/`o*` → openai), and otherwise `local`. |
+| `--llm-model` | The provider's model id. |
+| `--llm-api-key-env` | Name of the environment variable that holds the key. This is the variable's *name*, never the key itself. |
+| `--llm-api-base` | Overrides the preset's base URL (proxies, Azure, self-hosted servers). |
+
+| Provider | `--llm-provider` | Base URL (preset) | Key variable (preset) | Example `--llm-model` |
+|---|---|---|---|---|
+| Google Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY`, else `GOOGLE_API_KEY` | `gemini-2.5-flash` |
+| OpenAI | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-4.1-mini` |
+| Anthropic Claude | `anthropic` (or `claude`) | `https://api.anthropic.com/v1`, native Messages API | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5`, `claude-haiku-5-5` |
+| OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `google/gemini-2.5-flash` |
+| Groq | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Together | `together` | `https://api.together.xyz/v1` | `TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
+| Mistral | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-small-latest` |
+| DeepSeek | `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| Ollama | `ollama` | `http://localhost:11434/v1` | none needed (`OLLAMA_API_KEY` if set) | `llama3.1`, `qwen3:8b`, `gemma3:12b` |
+| LM Studio | `lmstudio` | `http://localhost:1234/v1` | none needed (if you turned on authentication, pass `--llm-api-key-env` with the variable holding the token) | the id shown by `lms ls` / `--list-models` |
+| vLLM / SGLang / any OpenAI-compatible server | `local` | `http://localhost:8000/v1` | `OPENAI_API_KEY` (optional) | the served model name |
+
+A base URL on port 11434 or 1234 is recognised as Ollama or LM Studio, so a server on another
+machine only needs `--llm-api-base http://gpu-box:11434/v1`.
+
+Model ids change often. Ask the provider which ids your key can use:
+
+```bash
+indibench summary --list-models --llm-provider gemini
+```
+
+Examples:
+
+```bash
+# Gemini
+export GEMINI_API_KEY=...                       # from Google AI Studio
+indibench summary results/<run> --kind both --llm-model gemini-2.5-flash
+
+# OpenAI
+export OPENAI_API_KEY=sk-...
+indibench summary results/<run> --kind both --llm-model gpt-4.1-mini
+
+# Claude
+export ANTHROPIC_API_KEY=sk-ant-...
+indibench summary results/<run> --kind both --llm-model claude-sonnet-5-5
+
+# key stored under a different variable name
+export MY_GOOGLE_KEY=...
+indibench summary results/<run> --llm-provider gemini --llm-api-key-env MY_GOOGLE_KEY --llm-model gemini-2.5-flash
+
+# Ollama (local, no key)
+ollama pull qwen3:8b
+indibench summary results/<run> --kind both --llm-provider ollama --llm-model qwen3:8b
+
+# LM Studio (local, no key): load a model, start the server (Developer tab, or `lms server start`)
+indibench summary --list-models --llm-provider lmstudio
+indibench summary results/<run> --kind both --llm-provider lmstudio --llm-model qwen/qwen3-8b
+
+# a model you serve yourself
+vllm serve Qwen/Qwen3-32B --port 8000
+indibench summary results/<run> --kind report --llm-provider local --llm-model Qwen/Qwen3-32B
+
+# Azure OpenAI or any other OpenAI-compatible endpoint
+indibench summary results/<run> --llm-provider local --llm-model <deployment> \
+    --llm-api-base https://<resource>.openai.azure.com/openai/v1 --llm-api-key-env AZURE_OPENAI_API_KEY
+```
+
+What the client handles for you:
+
+* **Thinking models.** Gemini 2.5/3, OpenAI o-series/GPT-5 and Claude 5 spend part of the output
+  budget on hidden reasoning. With a small budget the reply contains no text at all. The previous
+  version had three problems with Gemini: it sent `max_tokens: 220`, read `OPENAI_API_KEY` by
+  default and pointed at `localhost` unless told otherwise. The client now requests 4096 tokens (`--llm-max-tokens`), asks Gemini and
+  OpenAI reasoning models for low reasoning effort, and retries once with twice the budget when the
+  answer comes back empty.
+* **Rejected parameters.** OpenAI reasoning models refuse `max_tokens` and custom `temperature`.
+  When an API answers 400 and names a parameter, the client renames or drops it and retries.
+* **Clear errors.** A missing key names the variables it looked for. A 401/403 says which variable
+  the rejected key came from, and a 404 suggests `--list-models`.
+
+Troubleshooting:
+
+| Message | Fix |
+|---|---|
+| `no API key for gemini: set GEMINI_API_KEY or GOOGLE_API_KEY` | `export` the key in the same shell, or pass `--llm-api-key-env NAME`. |
+| `HTTP 400 … API key not valid` / `HTTP 401` | The key belongs to another provider or project. Gemini keys come from Google AI Studio; a Vertex AI service account does not work here. |
+| `HTTP 404` | The model id is wrong or not available to your key: run `--list-models`. Use ids without the `models/` prefix (indibench strips it anyway). |
+| `HTTP 429` | Rate limit or free-tier quota. The client retries with back-off; wait, or use a smaller model. |
+| `returned no text (finish_reason='length')` | Raise `--llm-max-tokens` to 8192 or more. |
+| `cannot reach …` | The base URL is wrong, or no server is running there (`ollama serve`; LM Studio: start the server). |
+| Ollama / LM Studio: `HTTP 404` | The model isn't downloaded or loaded: `ollama pull <model>` / `lms load <model>`. |
+| Local reasoning model returns nothing | Its `<think>` block used the whole budget: raise `--llm-max-tokens`. Completed `<think>` blocks are removed automatically. |
+
+The old `--narrative-model`, `--narrative-api-base` and `--narrative-api-key-env` flags still work
+as aliases.
+
+## 8c. Benchmarking a model served by Ollama or LM Studio
+
+`--backend ollama` and `--backend lmstudio` run the benchmarks against a local server. They are the
+`openai` backend with the server's default address filled in (override it with `--api-base`):
+
+```bash
+ollama pull gemma3:12b
+indibench run -b ollama -m gemma3:12b -t tamil -n 100
+
+lms load qwen/qwen3-8b --context-length 8192
+indibench run -b lmstudio -m qwen/qwen3-8b -t all-text -l ta -n 100 --text-only
+```
+
+* **Context length.** Ollama cuts prompts longer than its context window *without an error*, which
+  silently lowers scores on long passages, few-shot prompts and documents. Start the server with a
+  larger window, e.g. `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`. In LM Studio, set the context length
+  when loading the model.
+* **Images.** Vision models (`gemma3`, `qwen2.5vl`, `llava` …) receive images. indibench can't tell
+  whether a served model is text-only, so use `--text-only` (or `-t all-text`) for text models.
+* **Quantisation.** These servers usually run GGUF 4-bit quantised models, so scores can differ from
+  the same model in bf16 on the `hf` or `vllm` backend. Note the quantisation when comparing runs.
+* **Throughput.** Raise `--concurrency` only if the server runs parallel requests (`OLLAMA_NUM_PARALLEL`;
+  LM Studio's parallel setting). Otherwise requests queue and nothing gets faster.
+* `--mcq-mode loglikelihood` is not available through these servers; the default `generate` mode is used.
 
 ## 8. Outputs
 
@@ -427,7 +590,8 @@ results/<model>__<timestamp>/
   results.json           all metrics + CIs + breakdowns + time per task + GPU memory + token budgets
   summary.csv            one row per task
   report.md              tables, language matrix, per-group breakdowns
-  executive_summary.html one-page business summary (indibench summary … --pdf for a PDF)
+  executive_summary.html/.pdf   one-page business summary
+  detailed_report.md/.html/.pdf full narrative report (--detailed-report, or indibench summary --kind report)
 ```
 
 ## 9. Adding your own tasks

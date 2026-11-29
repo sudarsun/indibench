@@ -17,6 +17,7 @@ dependencies = [
   "sacrebleu>=2.4",
   "numpy>=1.24",
   "huggingface_hub>=0.23",
+  "weasyprint>=62",      # PDF summary/report (needs libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0)
 ]
 
 [project.optional-dependencies]
@@ -25,7 +26,8 @@ quant = ["bitsandbytes>=0.43"]
 vllm = ["vllm>=0.6.4"]
 api = ["openai>=1.30"]
 dev = ["pytest>=7"]
-math = ["sympy>=1.12"]   # symbolic answer equivalence for MATH-500 / AIME (optional)
+math = ["sympy>=1.12"]
+pdf = ["weasyprint>=62"]   # symbolic answer equivalence for MATH-500 / AIME (optional)
 all = ["torch>=2.2", "transformers>=4.49", "accelerate>=0.30", "bitsandbytes>=0.43", "openai>=1.30", "pytest>=7", "sympy>=1.12"]
 
 [project.scripts]

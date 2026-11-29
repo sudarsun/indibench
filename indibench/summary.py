@@ -265,23 +265,19 @@ def narrative(a: Dict[str, Any], model: str) -> str:
     return s
 
 
-def llm_narrative(a: Dict[str, Any], model_name: str, api_base: str, api_model: str, api_key_env: str) -> Optional[str]:
-    """Optional: ask an OpenAI-compatible model for a 3-sentence summary of the computed facts only."""
-    from indibench.models.openai_api import chat_completion
-
+def llm_narrative(a: Dict[str, Any], model_name: str, client) -> Optional[str]:
+    """Optional: ask an LLM (``indibench.llm_client.LLMClient``) for a 3-sentence summary of the
+    computed facts only."""
     facts = {"model": model_name, "overall": a["overall"], "tamil_vs_english_pct": a["parity"],
              "tamil_script_fidelity_pct": a["fidelity"],
              "areas": {x["label"]: (round(x["score"], 1) if x["score"] is not None else None) for x in a["areas"].values()}}
     prompt = ("Write a 3-sentence executive summary for business stakeholders about an AI model evaluation. "
               "Use ONLY these facts, do not invent numbers, avoid jargon, mention one strength, one risk and a "
               "recommendation.\nFacts (scores 0-100, chance-corrected):\n" + json.dumps(facts))
-    resp = chat_completion(api_base, os.environ.get(api_key_env, "EMPTY"),
-                           {"model": api_model, "messages": [{"role": "user", "content": prompt}],
-                            "max_tokens": 220, "temperature": 0.2}, 120, 2)
-    try:
-        return html.escape(resp["choices"][0]["message"]["content"].strip())
-    except (KeyError, IndexError):
-        return None
+    # No small max_tokens here: thinking models (Gemini 2.5/3, o-series, Claude 5) spend it on
+    # hidden reasoning and return no text at all. Length is controlled by the prompt.
+    text = client.complete(prompt)
+    return html.escape(text.strip()) if text and text.strip() else None
 
 
 # --------------------------------------------------------------------------------- rendering
@@ -423,6 +419,22 @@ def render_markdown(payload: Dict[str, Any], a: Dict[str, Any]) -> str:
     lines += ["- " + r.replace("<b>", "**").replace("</b>", "**").replace("<code>", "`").replace("</code>", "`")
               for r in recommendations(a)]
     return "\n".join(lines) + "\n"
+
+
+def pdf_engine() -> Optional[str]:
+    """Which engine html_to_pdf would use, or None (also reports why WeasyPrint is unusable)."""
+    try:
+        import weasyprint  # type: ignore
+
+        return f"WeasyPrint {weasyprint.__version__}"
+    except Exception as e:  # OSError: libpango missing
+        why = f"WeasyPrint unusable ({type(e).__name__}: {str(e).splitlines()[0][:120]})"
+    import shutil
+
+    for exe in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        if shutil.which(exe):
+            return f"{exe} (headless); {why}"
+    return None
 
 
 def html_to_pdf(html_path: str, pdf_path: str) -> Optional[str]:
