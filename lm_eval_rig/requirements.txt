@@ -1,0 +1,17 @@
+# Pinned to the versions the Agaram paper reports and the reproduction used.
+lm-eval==0.4.13
+transformers==5.14.1
+accelerate>=1.0
+datasets>=3.0
+huggingface_hub>=0.30
+sacrebleu==2.6.0
+pyyaml>=6
+pandas>=2
+numpy>=1.26
+pytest>=8
+langdetect
+immutabledict
+nltk>=3.9.1   # these three: the English IFEval test
+aikosh        # downloading Dhīr from AIKosh
+# torch: use the build preinstalled on the GPU machine (RunPod PyTorch template, or the cluster's module).
+# vllm: optional; only needed if config/models.yaml sets backend: vllm (then for every model).

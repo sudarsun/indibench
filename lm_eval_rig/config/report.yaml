@@ -1,0 +1,14 @@
+# What the report compares with a paired bootstrap (translation tasks only; accuracy tasks use stderr).
+# Each pair is "A minus B". Pairs whose runs are missing are skipped and listed as skipped.
+bootstrap:
+  resamples: 1000
+  seed: 0
+  pairs:
+    - [dhir-5b, dhir-2b]
+    - [dhir-5b, sarvam-1]
+    - [dhir-5b, agaram-2.5b-instruct]
+    - [dhir-2b, sarvam-1]
+    - [agaram-2.5b-instruct, sarvam-1]
+    - [agaram-2.5b, sarvam-1]
+
+worst_items_per_task: 5   # lowest sentence-chrF examples shown per model x translation task

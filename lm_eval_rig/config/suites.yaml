@@ -1,0 +1,51 @@
+# Benchmark suites.
+#
+# A suite is a named list of tasks run with one settings policy (idea 3: same policy for every model).
+# Each task entry:
+#   task:   lm-eval task (or group) name. Built-in names are verified against lm-eval 0.4.13;
+#           names starting with "tr_" are OUR tasks in tasks/.
+#   shots:  number of worked examples in the prompt (null = use the task's own default)
+#   metric: the lm-eval metric reported as the headline number
+#   chance: score from random guessing (percent), so readers can tell "bad" from "random"
+#   chat:   apply the model's chat template (default false). Base models have none: such runs fail
+#           and are recorded as errors, never as zeros.
+#   limit:  evaluate only the first N items (null = all). Same N for every model.
+#
+# Every number in the report is tied to these settings; change them and the numbers change.
+
+seed: "0,1234,1234,1234"   # lm-eval --seed: python, numpy, torch, few-shot sampling
+
+suites:
+  tamil_knowledge:
+    - {task: belebele_tam_Taml,                  shots: 5, metric: acc, chance: 25}   # reading comprehension, 900 items
+    - {task: include_base_44_tamil_few_shot_en,  shots: 5, metric: acc, chance: 25}   # regional exams, group of 2 subtasks
+    - {task: m_mmlu_ta,                          shots: 5, metric: acc, chance: 25}   # Okapi machine-translated MMLU, ~14k items
+    - {task: arc_ta,                             shots: 5, metric: acc_norm, chance: 25}
+    - {task: truthfulqa_ta_mc2,                  shots: 0, metric: acc}               # mc2 is a probability mass, no simple chance level
+
+  tamil_reasoning:
+    - {task: xcopa_ta,                           shots: 0, metric: acc, chance: 50}   # causal commonsense, 500 items
+    # hellaswag_ta removed: its dataset (alexandrainst/m_hellaswag, ta) has answer options that are empty after
+    # lm-eval's cleaning, which crashes lm-eval 0.4.13 (AssertionError: len(continuation_enc) > 0) for every model.
+    - {task: global_piqa_parallel_cloze_tam_taml, shots: 0, metric: acc_norm, chance: 25}   # 4 options, 103 items
+
+  tamil_grammar:
+    - {task: multiblimp_tam,                     shots: 0, metric: acc, chance: 50}   # pick the grammatical sentence
+
+  tamil_translation:                              # OUR tasks: same template as the Agaram reproduction
+    - {task: tr_flores_en_ta,                    shots: 5, metric: chrf}
+    - {task: tr_flores_ta_en,                    shots: 5, metric: chrf}
+    - {task: tr_in22conv_en_ta,                  shots: 5, metric: chrf}
+    - {task: tr_in22conv_ta_en,                  shots: 5, metric: chrf}
+    - {task: tr_in22gen_en_ta,                   shots: 5, metric: chrf}
+    - {task: tr_in22gen_ta_en,                   shots: 5, metric: chrf}
+
+  english_core:                                   # English baseline for the "English vs Tamil gap"
+    - {task: mmlu,                               shots: 5,  metric: acc, chance: 25}
+    - {task: arc_challenge,                      shots: 25, metric: acc_norm, chance: 25}
+    - {task: hellaswag,                          shots: 10, metric: acc_norm, chance: 25}
+    - {task: gsm8k,                              shots: 5,  metric: "exact_match,strict-match"}
+    - {task: ifeval,                             shots: 0,  metric: prompt_level_strict_acc, chat: true}
+
+  # Later (not v1): IndicIFEval (instruction following), IndicXNLI / IndicSentiment / IndicQA
+  # (need our own task YAMLs), red-teaming, Tamil-Nadu-specific sets.

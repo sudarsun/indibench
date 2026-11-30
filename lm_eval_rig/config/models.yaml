@@ -1,0 +1,60 @@
+# Models evaluated by the rig.
+#
+# Each entry:
+#   path:     Hugging Face repo id ("org/name") or a local directory (e.g. an AIKosh download)
+#   revision: commit SHA to pin a Hub model; leave out for local directories (checksums are recorded instead)
+#   role:     why it is in the table (free text, shown in the report)
+# Anything in `defaults` applies to every model unless the model overrides it.
+#
+# Rule (idea 7): one backend and one precision for every model in a comparison table.
+
+defaults:
+  backend: hf            # hf (Transformers) or vllm; switch for ALL models at once, never per model
+  dtype: bfloat16        # bfloat16 on A100/L4/H100; float32 only on T4-class GPUs
+  batch_size: 16         # lower if a run fails with CUDA out of memory
+  trust_remote_code: false
+
+models:
+  # Smoke-test model: small, open, NOT under evaluation. Used for phase 2.
+  qwen2.5-1.5b-instruct:
+    path: Qwen/Qwen2.5-1.5B-Instruct
+    role: smoke test only
+
+  # Under evaluation. AIKosh downloads: put the folders under /workspace/models (or edit the path).
+  # Gate: the folder must be standard Hugging Face format (config.json, *.safetensors, tokenizer files).
+  dhir-2b:
+    path: /workspace/models/dhir-2b
+    trust_remote_code: true   # Dhīr ships its own model code (configuration_dhir.py, modeling_dhir.py)
+    role: under evaluation (ZenteiQ, IndiaAI Mission)
+  dhir-5b:
+    path: /workspace/models/dhir-5b
+    trust_remote_code: true   # Dhīr ships its own model code (configuration_dhir.py, modeling_dhir.py)
+    role: under evaluation (ZenteiQ, IndiaAI Mission)
+
+  # Baselines. Revisions pinned to the commits used in the Agaram reproduction (Nov 2026).
+  agaram-2.5b-instruct:
+    path: murai-labs/agaram-2.5b-instruct
+    revision: bc56f42aaa2890bf66b75abbad3231bd46f0e5b7
+    role: baseline (Tamil-first, 2.5B)
+  agaram-2.5b:
+    path: murai-labs/agaram-2.5b
+    revision: 1c1e4efc7fd93afd8f1640e60c8ff91e40b0c070
+    role: baseline (Tamil-first base model)
+  sarvam-1:
+    path: sarvamai/sarvam-1
+    revision: e9607337286ddf496d4a2562b194e489dcf3feea
+    role: baseline (Indic, 2B base model)
+
+  # Gemma (gated: accept the licence on each Hugging Face page first). Repo ids to verify before the run.
+  gemma-3-1b-it:
+    path: google/gemma-3-1b-it
+    role: baseline (multilingual)
+  gemma-3-4b-it:
+    path: google/gemma-3-4b-it
+    role: baseline (multilingual)
+  gemma-4-e2b-it:
+    path: google/gemma-4-E2B-it
+    role: baseline (multilingual)
+  gemma-4-e4b-it:
+    path: google/gemma-4-E4B-it
+    role: baseline (multilingual)
