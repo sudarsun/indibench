@@ -70,6 +70,35 @@ def _remote_code_kwargs(dspec: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def _fetch_http(files: Any, cache_dir: Optional[str]) -> Any:
+    """Download http(s) data files (e.g. a CSV released on GitHub) to a local cache, so loading
+    them needs no extra fsspec HTTP packages and works offline afterwards."""
+    if isinstance(files, dict):
+        return {k: _fetch_http(v, cache_dir) for k, v in files.items()}
+    if isinstance(files, (list, tuple)):
+        return [_fetch_http(f, cache_dir) for f in files]
+    if not (isinstance(files, str) and files.startswith(("http://", "https://"))):
+        return files
+    import hashlib
+    import urllib.request
+
+    root = os.path.join(cache_dir or os.path.expanduser(os.environ.get("INDIBENCH_CACHE", "~/.cache/indibench")),
+                        "downloads")
+    os.makedirs(root, exist_ok=True)
+    name = files.rstrip("/").split("/")[-1].split("?")[0] or "data"
+    dest = os.path.join(root, hashlib.md5(files.encode()).hexdigest()[:10] + "-" + name)
+    if not os.path.exists(dest):
+        log.info("downloading %s", files)
+        tmp = dest + ".part"
+        try:
+            with urllib.request.urlopen(files, timeout=120) as r, open(tmp, "wb") as fh:
+                fh.write(r.read())
+        except Exception as e:
+            raise DatasetLoadError(f"Could not download {files}: {e}") from e
+        os.replace(tmp, dest)
+    return dest
+
+
 def _load_raw(dspec: Dict[str, Any], split: str, streaming: bool, cache_dir: Optional[str], token: Optional[str]):
     """Return a ``datasets`` Dataset/IterableDataset for one (config, split)."""
     try:
@@ -93,6 +122,7 @@ def _load_raw(dspec: Dict[str, Any], split: str, streaming: bool, cache_dir: Opt
         data_files = os.path.expanduser(path)
         path = None
     if data_files is not None:
+        data_files = _fetch_http(data_files, cache_dir)
         fmt = dspec.get("format") or _infer_format(data_files)
         if not fmt:
             raise DatasetLoadError(f"Cannot infer file format from data_files={data_files!r}; set dataset.format")
@@ -387,6 +417,17 @@ class RowSource:
         return {k: type(v).__name__ for k, v in self._data[0].items()}
 
 
+def _split_names(dspec: Dict[str, Any], token_env: str) -> List[str]:
+    import datasets
+
+    if isinstance(dspec.get("data_files"), dict):
+        return list(dspec["data_files"])
+    try:
+        return list(datasets.get_dataset_split_names(dspec["path"], dspec.get("name"), token=_hf_token(token_env)))
+    except Exception as e:
+        raise DatasetLoadError(f"Could not list the splits of {dspec.get('path')} ({dspec.get('name')}): {e}") from e
+
+
 def load_rows(
     dspec: Dict[str, Any],
     split: Optional[str] = None,
@@ -405,6 +446,19 @@ def load_rows(
     from indibench.data.preprocess import apply_preprocessors
 
     split = split or dspec.get("split") or "test"
+    if split == "*" or isinstance(split, (list, tuple)):
+        # several splits (e.g. one per bias category) -> one table with a `_split` column
+        names = list(split) if isinstance(split, (list, tuple)) else _split_names(dspec, token_env)
+        rows: List[Dict[str, Any]] = []
+        root = None
+        for s in names:
+            src = load_rows(dspec, s, streaming=streaming, cache_dir=cache_dir, token_env=token_env,
+                            max_rows=max_rows)
+            root = src.root
+            for r in src.rows(range(len(src))):
+                r["_split"] = s
+                rows.append(r)
+        return RowSource(rows, root)
     streaming = bool(dspec.get("streaming", False)) if streaming is None else streaming
     token = _hf_token(token_env)
     flt = dspec.get("filter")

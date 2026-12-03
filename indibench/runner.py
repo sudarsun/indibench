@@ -425,7 +425,12 @@ class Evaluator:
         mode = cfg.run.sampling
         if mode == "stratified" and strata is None:
             mode = "random"
-        idx = sample_indices(n_total, limit, mode, cfg.run.seed, strata)
+        k = int(getattr(src, "group_size", 1) or 1)
+        if k > 1:   # one row per variant of each question (robustness): sample questions, keep all variants
+            base_idx = sample_indices(n_total // k, limit, mode, cfg.run.seed, strata)
+            idx = [b * k + j for b in base_idx for j in range(k)]
+        else:
+            idx = sample_indices(n_total, limit, mode, cfg.run.seed, strata)
         load_s = time.time() - t0
         log.info("[%s] %d/%d samples selected (load %.1fs)", task.name, len(idx), n_total, load_s)
 
@@ -581,7 +586,7 @@ class Evaluator:
         if task.group_by and not task.predict_only:
             out["breakdown"] = self._breakdown(task, records, primary)
         nch = [r["n_choices"] for r in records if r.get("n_choices")]
-        if nch and primary in ("accuracy",):
+        if nch and primary in ("accuracy", "balanced_accuracy"):
             out["chance"] = round(100.0 * sum(1.0 / n for n in nch) / len(nch), 2)   # random-guess baseline
         out["description"] = (task.spec.get("description") or "").strip()
         if metrics.get(primary):
@@ -729,6 +734,10 @@ class Evaluator:
 
     def _breakdown(self, task: Task, records: List[Dict[str, Any]], primary: str) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
+        # corpus-level primaries (e.g. BBQ balanced accuracy) have no per-answer value: use the
+        # task's per-answer breakdown metric instead
+        if not any(primary in (r.get("metrics") or {}) for r in records):
+            primary = getattr(task, "breakdown_metric", None) or "accuracy"
         for key in task.group_by:
             buckets: Dict[str, List[float]] = {}
             for r in records:

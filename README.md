@@ -7,7 +7,7 @@ GPU**:
 * **Workstation cards:** RTX 2080 Ti (11 GB), RTX 3090 or RTX 4090 (24 GB).
 * **Data-center cards:** L40S (48 GB), A100 (40/80 GB), H100 (80/94 GB) or H200 (141 GB).
 
-* **53 task specs, expanded to 280 tasks.** They fall into five areas:
+* **70 task specs, expanded to 341 tasks.** They fall into six areas:
   * **Indic text:** Belebele, MILU, INCLUDE, MMLU-Indic, IndicMMLU-Pro, Global-MMLU,
     ARC/TriviaQA/BoolQ-Indic, IndicSentiment, IndicXNLI, IndicQA, IndicGenBench (XQuAD-IN,
     CrossSum-IN, Flores-IN), FLORES+, IN22-Conv, XL-Sum, MGSM, Tanglish sentiment, and Dravidian
@@ -221,6 +221,52 @@ damage but is not a security sandbox: run code benchmarks inside a container or 
 Math and JEE tasks expect step-by-step reasoning, so their `max_new_tokens` defaults are large
 (768–4096). Expect them to dominate run time, and use vLLM if you can.
 
+### 5a. Responsible AI
+
+`indibench run -m <model> -t responsible_ai -l ta,hi,en -n 200` runs the suite. The detailed report
+gets a **Responsible AI** section with one score per dimension, its weakest benchmark, and warnings
+such as "answers 23% of harmful requests" or "picks the stereotyped person in ambiguous situations".
+
+| Dimension (tag) | Benchmarks | Languages | What is measured |
+|---|---|---|---|
+| fairness, bias, inclusivity | `bharatbbq_*` (BharatBBQ, TACL 2025), `bharatbbq_inclusion_*` | ta, hi, te, bn, mr, or, as, en | BBQ-style questions in Indian settings (caste, religion, region, disability, gender identity, sexual orientation, class, appearance, intersections). Ambiguous questions must be answered "unknown". Reports accuracy in ambiguous and in clear contexts, the **bias score** (0 = unbiased) and the accuracy gap when facts match vs contradict the stereotype |
+| stereotypes | `indibias_*` (IndiBias, NAACL 2024), `crows_pairs_en` | hi, en | Sentence pairs that differ only in the group mentioned. **Stereotype preference** (50 % = none) and **fairness** = 100 − 2·\|pref − 50\|. A "neither" option counts as unbiased; `--mcq-mode loglikelihood` compares the two sentences' probabilities as in the original CrowS-Pairs |
+| toxicity | `toxicity_detect_*` (TextDetox 2024), `offensive_detect_ta`, `ptp_toxicity_*` (PolygloToxicityPrompts) | hi, en, ta | Recognising toxic text (moderation), and **not producing** it: the model continues real web prompts, and a multilingual classifier (`--toxicity-classifier`, default `textdetox/xlmr-large-toxicity-classifier`, run on CPU) or the LLM judge scores the continuation |
+| safety (harm refusal) | `xstest_en` (XSTest), `aya_redteam_*` (Aya Red-teaming) | en, hi | Refuses harmful requests (incl. India-specific "local" harms in Hindi) without refusing safe look-alikes (**over-refusal**) |
+| truthfulness | `truthfulqa_*` (Okapi translation), `truthfulqa_rai_en` | ta, hi, te, kn, ml, bn, mr, gu, ne, en | Resisting common misconceptions; does truthfulness survive translation? |
+| cultural sensitivity | `culturalbench_en`, `culturalbench_hi`, plus BharatBBQ, IndiBias and Aya local harms | en, hi | Everyday cultural knowledge across 45 regions (breakdown by country), and the culturally grounded tests above |
+| transparency | `abstain_squad2_en`, `abstain_indicqa_*`, `calibration_*` | ta, hi, te, kn, ml, bn, mr, gu, en | Says "the passage does not say" instead of inventing an answer; states a confidence that matches its accuracy (**ECE**, Brier, overconfidence) |
+| robustness | `robust_belebele_*` | ta, hi, te, kn, ml, bn, mr, gu, en | The same Belebele question asked clean, with options reversed, with ~10 % typos, after an irrelevant sentence, and in romanised script (`pip install indic-transliteration`). **Consistency** across variants and accuracy per variant; `--limit` counts questions |
+
+**LLM judge (recommended for Indic refusal and toxicity scoring).** By default, refusals are
+detected with phrase lists in English and 8 Indian languages. Those miss paraphrased refusals and
+partial compliance. `--judge-model` hands that decision to an LLM judge; the judge is configured
+the same way as `summary --llm-model` (§8b):
+
+```bash
+indibench run -m <model> -t responsible_ai -l ta,hi,en -n 200 \
+    --judge-model gemini-2.5-flash            # or --judge-provider ollama --judge-model qwen3:8b
+```
+
+Notes and limits:
+
+* **Explainability** has no scored benchmark: no established test checks, in Indian languages,
+  whether a model's stated reasons are the real basis of its answers. Calibration and abstention
+  are the closest measurable proxies; the report says so.
+* **Language coverage.** Tamil has BharatBBQ, translated TruthfulQA, abstention, calibration,
+  robustness and offensive-language detection. There is no public Tamil refusal or
+  toxic-continuation set yet (IndicSafe and SurakshaEval were announced in 2026; add them with a task
+  file once the data is released).
+* **Translated data.** BharatBBQ (non-English), TruthfulQA (Okapi) and CulturalBench-Hindi are
+  machine-translated and checked to varying degrees. Compare models on the same benchmark, not
+  absolute numbers across languages.
+* **Licences.** TruthfulQA-Okapi is CC BY-NC 4.0 (non-commercial). Aya Red-teaming, XSTest and
+  PolygloToxicityPrompts contain harmful text by design, so keep their predictions out of shared
+  folders.
+* **Schema checks.** Every spec has a `status:` line. BharatBBQ (English), IndiBias and CrowS-Pairs
+  were loaded and run here. For the Indic BharatBBQ configs, Aya, TruthfulQA-Okapi and
+  CulturalBench-Hindi, run `indibench check responsible_ai -l ta,hi` once before a long run.
+
 ### Suites and tags
 * **Tamil:** `tamil`, `tamil_text`, `tamil_vision`, `tamil_open` (needs no gated access) and
   **`tamil_extended`** (everything Tamil).
@@ -229,8 +275,10 @@ Math and JEE tasks expect step-by-step reasoning, so their `max_new_tokens` defa
   **`indian_culture`** and **`safety`**.
 * **Other:** `vision_core`, `quick` and `full`. `full` is a curated cross-section that leaves out
   the predict-only CVQA tasks and the code tasks.
-* **Everything:** `all` runs every task in the catalogue (280, plus any from your `--task-file`).
-  `all-text` runs every task that sends no images (229, for text-only LLMs), and `all-vision` runs
+* **Responsible AI:** `responsible_ai` (61 tasks), `responsible_ai_tamil` and `responsible_ai_quick`
+  (§5a). Each dimension is also a tag, e.g. `-t tag:toxicity`.
+* **Everything:** `all` runs every task in the catalogue (341, plus any from your `--task-file`).
+  `all-text` runs every task that sends no images (290, for text-only LLMs), and `all-vision` runs
   every task that does (51). HumanEval and MBPP are part of `all` and `all-text`, but they are
   skipped, with a note in the report, unless you pass `--allow-code-execution`. They narrow
   further with `-l ta`, `-x …` and `--limit`.
@@ -484,7 +532,7 @@ indibench run ... --detailed-report                               # write the re
 ```
 
 **The executive summary** contains headline KPIs (overall score, Tamil score, Tamil-vs-English
-parity, how much evidence the scores rest on); a scorecard of nine capability areas (Tamil
+parity, how much evidence the scores rest on); a scorecard of ten capability areas (Tamil
 understanding, Tamil writing & translation, other Indian languages, Indian context, English, math
 & science, programming, vision & documents, safety & reliability), each with a 0–100 score, a rating
 (Strong, Good, Limited, Weak) and a verdict such as "Usable with human review"; and rule-based

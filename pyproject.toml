@@ -26,9 +26,11 @@ quant = ["bitsandbytes>=0.43"]
 vllm = ["vllm>=0.6.4"]
 api = ["openai>=1.30"]
 dev = ["pytest>=7"]
-math = ["sympy>=1.12"]
-pdf = ["weasyprint>=62"]   # symbolic answer equivalence for MATH-500 / AIME (optional)
-all = ["torch>=2.2", "transformers>=4.49", "accelerate>=0.30", "bitsandbytes>=0.43", "openai>=1.30", "pytest>=7", "sympy>=1.12"]
+math = ["sympy>=1.12"]      # symbolic answer equivalence for MATH-500 / AIME (optional)
+pdf = ["weasyprint>=62"]
+rai = ["indic-transliteration>=2.3", "regex"]   # romanised robustness variant; grapheme-aware typos
+all = ["torch>=2.2", "transformers>=4.49", "accelerate>=0.30", "bitsandbytes>=0.43", "openai>=1.30", "pytest>=7", "sympy>=1.12",
+       "weasyprint>=62", "indic-transliteration>=2.3", "regex"]
 
 [project.scripts]
 indibench = "indibench.cli:main"

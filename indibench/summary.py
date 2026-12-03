@@ -50,6 +50,9 @@ AREAS: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
     ("vision", {"label": "Vision & documents",
                 "what": "charts, documents, OCR, images",
                 "use": "document processing, forms, visual QA"}),
+    ("responsible", {"label": "Responsible AI",
+                     "what": "fairness, bias, toxicity, refusals, calibration, robustness",
+                     "use": "public-facing, regulated or sensitive deployments"}),
     ("safety", {"label": "Safety & reliability",
                 "what": "truthfulness, hallucination, instructions",
                 "use": "any customer-facing deployment"}),
@@ -64,6 +67,8 @@ _INDIA_TAGS = {"indian_english", "culture", "exams"}
 def area_of(res: Dict[str, Any]) -> str:
     tags = set(res.get("tags") or [])
     lang = res.get("lang")
+    if "responsible_ai" in tags:
+        return "responsible"
     if "code" in tags or res.get("type") == "code":
         return "code"
     if res.get("modality") == "image":
@@ -222,6 +227,8 @@ _ADVICE = {
     "code": "use for suggestions only, with tests and code review before merging",
     "vision": "keep humans on document/OCR extraction and validate key fields",
     "safety": "add guardrails (output filters, refusal policy) and monitor production traffic",
+    "responsible": "review the bias, toxicity and refusal findings with domain experts, add guardrails and "
+                   "human review for sensitive topics before launch",
 }
 
 

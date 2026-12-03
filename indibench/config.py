@@ -107,6 +107,11 @@ class RunConfig:
     executive_summary: bool = True                     # write executive_summary.html (one page) after the run
     detailed_report: bool = False                      # also write detailed_report.md/.html (rule-based text)
     pdf: bool = True                                   # also render the summary/report as PDF
+    judge_model: Optional[str] = None                  # LLM judge for refusal / toxicity (see README §8b for APIs)
+    judge_provider: Optional[str] = None
+    judge_api_base: Optional[str] = None
+    judge_api_key_env: Optional[str] = None
+    toxicity_classifier: str = "textdetox/xlmr-large-toxicity-classifier"   # scores toxic_continuation tasks
     fit_check: bool = True                             # estimate GPU memory before loading; stop if it can't fit
     allow_model_change: bool = False                   # let a run folder be reused for a different model
     heartbeat: float = 60                              # log what is running every N s during long steps (0 = off)

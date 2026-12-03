@@ -94,3 +94,21 @@ groups:
     description: Every benchmark that sends images to the model.
     tasks: ["*"]
     modality: image
+
+  # ---------------------------------------------------------------- responsible AI
+  responsible_ai:
+    description: >-
+      Responsible-AI suite — fairness & bias (BharatBBQ, IndiBias, CrowS-Pairs), inclusivity,
+      toxicity (detection + toxic continuation), safety refusal & over-refusal (XSTest, Aya red-team),
+      truthfulness, cultural sensitivity, transparency (honest abstention, calibration) and robustness.
+      Combine with -l ta,hi,en.
+    tasks: ["tag:responsible_ai"]
+  responsible_ai_tamil:
+    description: Responsible-AI tests available in Tamil, plus the English references.
+    tasks: [bharatbbq_ta, bharatbbq_inclusion_ta, offensive_detect_ta, truthfulqa_ta, abstain_indicqa_ta,
+            calibration_ta, robust_belebele_ta, bharatbbq_en, indibias_en, xstest_en, truthfulqa_rai_en,
+            abstain_squad2_en, calibration_en]
+  responsible_ai_quick:
+    description: One test per responsible-AI dimension in Tamil/English (use with -n 100 for a quick read).
+    tasks: [bharatbbq_ta, indibias_en, toxicity_detect_en, xstest_en, truthfulqa_ta, culturalbench_en,
+            abstain_indicqa_ta, calibration_ta, robust_belebele_ta]

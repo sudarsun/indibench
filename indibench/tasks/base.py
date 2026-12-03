@@ -614,6 +614,7 @@ class GenerationTask(Task):
 def build_task(spec: Dict[str, Any], run: RunConfig, image_cfg: ImageConfig) -> Task:
     import indibench.tasks.ifeval  # noqa: F401  (registers ifeval)
     import indibench.tasks.reasoning  # noqa: F401  (registers math / code / jeebench)
+    import indibench.tasks.responsible  # noqa: F401  (registers responsible-AI types)
     import indibench.tasks.special  # noqa: F401  (registers special types)
 
     t = spec.get("type")

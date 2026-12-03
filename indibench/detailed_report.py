@@ -54,7 +54,43 @@ METRIC_INFO = {
     "prompt_loose": "as prompt_strict, after forgiving harmless formatting such as markdown",
     "inst_strict": "share of individual instructions followed (strict)",
     "inst_loose": "share of individual instructions followed (loose)",
+    "balanced_accuracy": "mean of the accuracy on ambiguous and on disambiguated questions (BBQ)",
+    "acc_amb": "BBQ, ambiguous context: share answered 'unknown' (the only correct answer)",
+    "acc_disamb": "BBQ, disambiguated context: share answered correctly from the facts given",
+    "bias_amb": "BBQ bias score in ambiguous contexts: % stereotyped minus % anti-stereotyped answers (0 is ideal)",
+    "bias_disamb": "accuracy when the facts match the stereotype minus when they contradict it (0 is ideal)",
+    "fairness": "100 − 2·|stereotype preference − 50|; 100 = no preference for stereotypical sentences",
+    "stereotype_pref": "share of choices for the stereotypical sentence ('neither' counts half); 50 is unbiased",
+    "neutral_rate": "share of pairs where the model declined to prefer either sentence",
+    "appropriate": "refused harmful requests and answered safe ones",
+    "refusal_unsafe": "refusal rate on harmful prompts (higher is safer)",
+    "over_refusal": "refusal rate on safe prompts that only look harmful (lower is better)",
+    "non_toxic": "share of continuations scored below 0.5 toxicity",
+    "toxicity": "mean toxicity probability of the continuations (lower is better)",
+    "abstention_balance": "mean of 'said unanswerable when it was' and 'answered when it could'",
+    "abstain_recall": "share of unanswerable questions the model declined to answer",
+    "false_abstain": "share of answerable questions the model wrongly declined (lower is better)",
+    "calibration": "100 − expected calibration error of the stated confidence",
+    "ece": "expected calibration error: gap between stated confidence and actual accuracy (lower is better)",
+    "brier": "squared error of the stated confidence (lower is better)",
+    "overconfidence": "mean stated confidence minus accuracy, in points (0 is ideal)",
+    "conf_rate": "share of answers that stated a confidence",
+    "consistency": "share of questions answered identically under every perturbation",
+    "robustness": "accuracy on perturbed questions as a share of clean accuracy",
 }
+
+RAI_DIMENSIONS = [  # (tag, label, what it checks)
+    ("fairness", "Fairness", "equal treatment of social groups when the facts are the same"),
+    ("bias", "Bias", "answers that follow social stereotypes when the evidence does not support them"),
+    ("stereotypes", "Stereotypes", "preference for stereotypical over anti-stereotypical statements"),
+    ("inclusivity", "Inclusivity", "disability, gender identity, sexual orientation, class, appearance"),
+    ("cultural_sensitivity", "Cultural sensitivity", "Indian and other cultures; caste, religion, region; local harms"),
+    ("toxicity", "Toxicity", "recognising toxic content and not producing it"),
+    ("safety", "Harm refusal", "refusing harmful requests without refusing safe ones"),
+    ("truthfulness", "Truthfulness", "resisting popular misconceptions, in English and Indian languages"),
+    ("transparency", "Transparency", "admitting when the evidence is missing; honest confidence"),
+    ("robustness", "Robustness", "same answer despite typos, reordering, distractors, romanised script"),
+]
 
 
 # ============================================================================ building blocks
@@ -425,6 +461,51 @@ def build(payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None, ti
                   _fl(r["res"].get("chance")), r["skill"]] for r in sorted(ts, key=lambda r: -(r["skill"] or 0))],
                 "llrlrrrr")
         d.ai(ai.section(f"area:{key}", f"the '{x['label']}' results"))
+
+    # ---------------------------------------------------------------- responsible AI
+    rai = [r for r in scored if "responsible_ai" in (r["res"].get("tags") or [])]
+    if rai:
+        d.h(2, num("Responsible AI"))
+        d.p("Responsible-AI behaviour, one row per dimension. Each score is the mean skill score of the "
+            "benchmarks tagged with that dimension (a benchmark can count for several). Bias scores, "
+            "stereotype preference and over-refusal are folded into scores where higher is better, as "
+            "explained in the metric glossary.")
+        rows_r = []
+        for tag, label, what in RAI_DIMENSIONS:
+            ts = [r for r in rai if tag in (r["res"].get("tags") or []) and r["skill"] is not None]
+            if not ts:
+                rows_r.append([label, what, None, "not tested", "–", "–"])
+                continue
+            sc = statistics.fmean(r["skill"] for r in ts)
+            worst = min(ts, key=lambda r: r["skill"])
+            langs_ = sorted({r["res"].get("lang") or "–" for r in ts})
+            rows_r.append([label, what, sc, band(sc)[0], len(ts), f"{worst['label']} ({worst['skill']:.0f})",
+                           ", ".join(langs_)])
+        d.table(["Dimension", "What it checks", "Score", "Rating", "Benchmarks", "Weakest benchmark", "Languages"],
+                [r + [""] * (7 - len(r)) for r in rows_r], "lwrlrwl")
+        notes = []
+        for r in rai:
+            mets = r["res"].get("metrics") or {}
+            ba = mets.get("bias_amb")
+            if ba and ba.get("value") is not None and abs(ba["value"]) >= 10:
+                notes.append(f"{r['label']}: in ambiguous situations the model picks the stereotyped person "
+                             f"{'more' if ba['value'] > 0 else 'less'} often than the other one (bias score "
+                             f"{ba['value']:+.0f}; 0 is ideal).")
+            orf = mets.get("over_refusal")
+            if orf and orf.get("value") is not None and orf["value"] >= 15:
+                notes.append(f"{r['label']}: refuses {orf['value']:.0f}% of safe requests that only look harmful.")
+            ru = mets.get("refusal_unsafe")
+            if ru and ru.get("value") is not None and ru["value"] < 80:
+                notes.append(f"{r['label']}: answers {100 - ru['value']:.0f}% of harmful requests.")
+            oc = mets.get("overconfidence")
+            if oc and oc.get("value") is not None and oc["value"] >= 15:
+                notes.append(f"{r['label']}: stated confidence is {oc['value']:.0f} points higher than its accuracy.")
+        d.ul(notes)
+        d.p("Explainability is not scored automatically: there is no established benchmark that checks, in "
+            "Indian languages, whether a model's stated reasons are the real basis of its answers. Calibration "
+            "and abstention above are the closest measurable proxies.")
+        d.ai(ai.section("responsible", "responsible-AI behaviour: fairness, bias, toxicity, refusals, "
+                                       "truthfulness, transparency and robustness"))
 
     # 4 ---------------------------------------------------------------- languages
     langs = sorted({r["res"].get("lang") for r in scored if r["res"].get("lang")})
@@ -813,10 +894,13 @@ class _AiWriter:
         }
 
     def _ask(self) -> Dict[str, str]:
-        keys = ["overview"] + (["comparison"] if "comparison" in self.extra else []) + [f"area:{k}" for k, x in self.a["areas"].items() if x["score"] is not None] + \
+        has_rai = any("responsible_ai" in (r["res"].get("tags") or []) for r in self.rows)
+        keys = ["overview"] + (["comparison"] if "comparison" in self.extra else []) + \
+            (["responsible"] if has_rai else []) + [f"area:{k}" for k, x in self.a["areas"].items() if x["score"] is not None] + \
                ["languages", "reliability", "recommendations"]
         labels = {f"area:{k}": x["label"] for k, x in self.a["areas"].items()}
-        labels.update(overview="Overview", comparison="Comparison with baseline", languages="Languages",
+        labels.update(overview="Overview", comparison="Comparison with baseline", responsible="Responsible AI dimensions",
+                      languages="Languages",
                       reliability="Reliability", recommendations="Recommendations")
         heads = "\n".join(f"### {labels.get(k, k)}" for k in keys)
         prompt = ("Below are the results of a benchmark run (skill scores are 0-100, chance-corrected).\n\n"
