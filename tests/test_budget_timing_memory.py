@@ -95,3 +95,22 @@ def test_hf_reports_truncation_and_counts_tokens(tiny_llava):
     assert all(n > 0 for n in m.count_tokens(["சென்னை", "Chennai"]))
     assert m.context_length() == 1024
     m.release_memory()
+
+
+def test_every_option_has_a_short_form():
+    import argparse
+
+    from indibench.cli import _NO_SHORT, build_parser
+
+    p = build_parser()
+    for a in p._actions:
+        if isinstance(a, argparse._SubParsersAction):
+            for name, sp in a.choices.items():
+                for x in sp._actions:
+                    longs = [o for o in x.option_strings if o.startswith("--") and o not in _NO_SHORT]
+                    if longs:
+                        assert any(not o.startswith("--") for o in x.option_strings), (name, x.option_strings)
+    ns = p.parse_args(["check", "responsible_ai", "-l", "ta", "-n", "2"])
+    assert ns.languages == ["ta"] and ns.rows == 2
+    ns = vars(p.parse_args(["run", "-m", "x", "-mnt", "512", "-jm", "judge", "-l", "ta,hi"]))
+    assert ns["generation.max_new_tokens"] == 512 and ns["run.judge_model"] == "judge"

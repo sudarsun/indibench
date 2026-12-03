@@ -109,6 +109,48 @@ _HELP = {
 }
 
 
+# Short forms. The most used options get one letter, the same letter in every command
+# (-l = languages everywhere, -f = task file, -n = how many). Every other option's short form is
+# the initials of its long name (--max-new-tokens -> -mnt, --judge-model -> -jm); the few
+# initials that would clash are listed here explicitly.
+_SHORT = {
+    "--quantization": "-q", "--dtype": "-d", "--seed": "-s", "--temperature": "-T", "--task-file": "-f",
+    "--set": "-e", "--run-name": "-r", "--num-fewshot": "-k", "--dry-run": "-D", "--batch-size": "-B",
+    "--modality": "-M", "--lang": "-l", "--languages": "-l", "--rows": "-n", "--tag": "-g", "--groups": "-G",
+    "--json": "-j", "--kind": "-k", "--pdf": "-p",
+    # initials that would collide
+    "--enable-thinking": "-eth", "--disable-thinking": "-dth", "--stall-timeout": "-sto",
+    "--streaming": "-str", "--detailed-report": "-dr", "--llm-model": "-lm", "--list-models": "-lsm",
+    "--title": "-ti", "--format": "-fo", "--attn": "-at", "--concurrency": "-co",
+}
+_NO_SHORT = {"--help", "--narrative-model", "--narrative-api-base", "--narrative-api-key-env"}   # aliases
+
+
+def _initials(long_opt: str) -> str:
+    words = long_opt[2:].split("-")
+    return "-" + ("".join(w[0] for w in words) if len(words) > 1 else words[0][:2])
+
+
+def _add_short_forms(parser: argparse.ArgumentParser) -> None:
+    """Give every long option a short form (see _SHORT); fails loudly on a clash."""
+    for a in parser._actions:
+        if isinstance(a, argparse._SubParsersAction):
+            for sp in a.choices.values():
+                _add_short_forms(sp)
+            continue
+        if not a.option_strings or any(not o.startswith("--") for o in a.option_strings):
+            continue
+        for long_opt in list(a.option_strings):
+            if long_opt in _NO_SHORT:
+                continue
+            short = _SHORT.get(long_opt) or _initials(long_opt)
+            if short in parser._option_string_actions:
+                raise RuntimeError(f"{parser.prog}: short option {short} for {long_opt} is already used by "
+                                   f"{parser._option_string_actions[short].option_strings}")
+            parser._option_string_actions[short] = a
+            a.option_strings.insert(a.option_strings.index(long_opt), short)
+
+
 def _fill_help(parser: argparse.ArgumentParser) -> None:
     for a in parser._actions:
         if isinstance(a, argparse._SubParsersAction):
@@ -349,6 +391,7 @@ def build_parser() -> argparse.ArgumentParser:
     ic = sub.add_parser("init-config", formatter_class=_HelpFormatter, help="write an annotated example config")
     ic.add_argument("path")
     _fill_help(p)
+    _add_short_forms(p)
     return p
 
 

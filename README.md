@@ -116,6 +116,30 @@ caps the samples per task.
 | `env [-m MODEL] [--quantization 4bit]` | GPU capabilities (bf16 / FA2 / FP8), driver, auto profile and a memory-fit verdict for a model. |
 | `init-config PATH` | Write an annotated example YAML. |
 
+**Short options.** Every option has a short form, shown in `indibench <command> --help`. The common
+ones are single letters, and they mean the same thing in every command:
+
+| short | long | short | long | short | long |
+|---|---|---|---|---|---|
+| `-m` | `--model` | `-l` | `--languages` | `-f` | `--task-file` |
+| `-b` | `--backend` (`--baseline` in `summary`) | `-x` | `--exclude` | `-e` | `--set` |
+| `-c` | `--config` | `-n` | `--limit` / `--rows` | `-r` | `--run-name` |
+| `-t` | `--tasks` | `-o` | `--output-dir` | `-D` | `--dry-run` |
+| `-q` | `--quantization` | `-d` | `--dtype` | `-B` | `--batch-size` |
+| `-s` | `--seed` | `-T` | `--temperature` | `-k` | `--num-fewshot` / `--kind` |
+| `-M` | `--modality` | `-p` | `--pdf` | `-g` / `-G` | `--tag` / `--groups` (`list`) |
+
+All other options use the initials of their long name: `--max-new-tokens` → `-mnt`,
+`--judge-model` → `-jm`, `--max-model-len` → `-mml`, `--gpu-mem-util` → `-gmu`, `--text-only` →
+`-to`, `--trust-remote-code` → `-trc`, `--no-pdf` → `-np`. Where two names share initials, the
+help shows the exception (`--enable-thinking` → `-eth`, `--stall-timeout` → `-sto`, `--streaming` →
+`-str`, `--list-models` → `-lsm`).
+
+```bash
+indibench check responsible_ai -l ta -n 3
+indibench run -m Qwen/Qwen3-8B -b vllm -t responsible_ai -l ta,hi,en -n 200 -mnt 512 -jm gemini-2.5-flash
+```
+
 ## 4. Configuration
 
 Run `indibench init-config my.yaml` for a fully annotated file. `indibench run --help` lists every
