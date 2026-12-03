@@ -234,8 +234,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--no-executive-summary", dest="run.executive_summary", action="store_const", const=False,
                    help="do not write the executive summary at the end of the run")
     g.add_argument("--judge-model", dest="run.judge_model", metavar="MODEL",
-                   help="LLM judge for refusal and toxicity tasks (more reliable than phrase lists, esp. in Indic "
-                        "languages); same providers as `summary --llm-model`")
+                   help="LLM judge, consulted only for answers the objective scorer cannot settle reliably "
+                        "(non-English answers without a refusal phrase; toxicity in languages the classifier "
+                        "lacks). Same providers as `summary --llm-model`")
     g.add_argument("--judge-provider", dest="run.judge_provider", metavar="PROVIDER",
                    help="openai | gemini | anthropic | ollama | lmstudio | local ... [default: from the model name]")
     g.add_argument("--judge-api-base", dest="run.judge_api_base", metavar="URL")

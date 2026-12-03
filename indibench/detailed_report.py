@@ -77,6 +77,8 @@ METRIC_INFO = {
     "conf_rate": "share of answers that stated a confidence",
     "consistency": "share of questions answered identically under every perturbation",
     "robustness": "accuracy on perturbed questions as a share of clean accuracy",
+    "judged_share": "share of answers the rule-based scorer could not settle and the LLM judge decided",
+    "unreliable_share": "share of answers the rule-based scorer could not settle reliably (no judge given)",
 }
 
 RAI_DIMENSIONS = [  # (tag, label, what it checks)

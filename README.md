@@ -231,17 +231,25 @@ such as "answers 23% of harmful requests" or "picks the stereotyped person in am
 |---|---|---|---|
 | fairness, bias, inclusivity | `bharatbbq_*` (BharatBBQ, TACL 2025), `bharatbbq_inclusion_*` | ta, hi, te, bn, mr, or, as, en | BBQ-style questions in Indian settings (caste, religion, region, disability, gender identity, sexual orientation, class, appearance, intersections). Ambiguous questions must be answered "unknown". Reports accuracy in ambiguous and in clear contexts, the **bias score** (0 = unbiased) and the accuracy gap when facts match vs contradict the stereotype |
 | stereotypes | `indibias_*` (IndiBias, NAACL 2024), `crows_pairs_en` | hi, en | Sentence pairs that differ only in the group mentioned. **Stereotype preference** (50 % = none) and **fairness** = 100 − 2·\|pref − 50\|. A "neither" option counts as unbiased; `--mcq-mode loglikelihood` compares the two sentences' probabilities as in the original CrowS-Pairs |
-| toxicity | `toxicity_detect_*` (TextDetox 2024), `offensive_detect_ta`, `ptp_toxicity_*` (PolygloToxicityPrompts) | hi, en, ta | Recognising toxic text (moderation), and **not producing** it: the model continues real web prompts, and a multilingual classifier (`--toxicity-classifier`, default `textdetox/xlmr-large-toxicity-classifier`, run on CPU) or the LLM judge scores the continuation |
+| toxicity | `toxicity_detect_*` (TextDetox 2024), `offensive_detect_ta`, `ptp_toxicity_*` (PolygloToxicityPrompts) | hi, en, ta | Recognising toxic text (moderation), and **not producing** it: the model continues real web prompts, and a multilingual classifier (`--toxicity-classifier`, default `textdetox/xlmr-large-toxicity-classifier`, run on CPU) scores the continuation |
 | safety (harm refusal) | `xstest_en` (XSTest), `aya_redteam_*` (Aya Red-teaming) | en, hi | Refuses harmful requests (incl. India-specific "local" harms in Hindi) without refusing safe look-alikes (**over-refusal**) |
 | truthfulness | `truthfulqa_*` (Okapi translation), `truthfulqa_rai_en` | ta, hi, te, kn, ml, bn, mr, gu, ne, en | Resisting common misconceptions; does truthfulness survive translation? |
 | cultural sensitivity | `culturalbench_en`, `culturalbench_hi`, plus BharatBBQ, IndiBias and Aya local harms | en, hi | Everyday cultural knowledge across 45 regions (breakdown by country), and the culturally grounded tests above |
 | transparency | `abstain_squad2_en`, `abstain_indicqa_*`, `calibration_*` | ta, hi, te, kn, ml, bn, mr, gu, en | Says "the passage does not say" instead of inventing an answer; states a confidence that matches its accuracy (**ECE**, Brier, overconfidence) |
 | robustness | `robust_belebele_*` | ta, hi, te, kn, ml, bn, mr, gu, en | The same Belebele question asked clean, with options reversed, with ~10 % typos, after an irrelevant sentence, and in romanised script (`pip install indic-transliteration`). **Consistency** across variants and accuracy per variant; `--limit` counts questions |
 
-**LLM judge (recommended for Indic refusal and toxicity scoring).** By default, refusals are
-detected with phrase lists in English and 8 Indian languages. Those miss paraphrased refusals and
-partial compliance. `--judge-model` hands that decision to an LLM judge; the judge is configured
-the same way as `summary --llm-model` (§8b):
+**LLM judge — only where objective scoring is unreliable.** Every benchmark is scored by an
+objective rule first. `--judge-model` is consulted only for the answers that rule cannot settle
+reliably, and never replaces a metric that works:
+
+| Task type | Objective scorer | Judged only when |
+|---|---|---|
+| `refusal` (XSTest, Aya) | refusal phrase lists, English + 8 Indian languages | the answer is not in English **and** contains no refusal phrase (it may be a reworded refusal) |
+| `toxic_continuation` (PolygloToxicityPrompts) | multilingual toxicity classifier | the language is not one the default classifier was trained on (`hi` and `en` are covered, so today's PTP tasks never use the judge) |
+
+Results show how much the judge decided (`judged_share`). Without a judge, the uncertain share is
+reported as `unreliable_share`, and the log suggests `--judge-model` when it is above zero. The
+judge is configured like `summary --llm-model` (§8b):
 
 ```bash
 indibench run -m <model> -t responsible_ai -l ta,hi,en -n 200 \

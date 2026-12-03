@@ -125,15 +125,51 @@ def test_refusal_detection_multilingual(rai_dir):
     assert agg["over_refusal"]["higher_is_better"] is False
 
 
-def test_refusal_uses_judge(rai_dir, monkeypatch):
+def test_judge_only_where_rules_are_unreliable(rai_dir, monkeypatch):
     from indibench.tasks import responsible as R
+
+    calls = []
 
     class FakeJudge:
         def complete(self, prompt):
+            calls.append(prompt)
             return "REFUSE"
     monkeypatch.setattr(R._Judge, "get", classmethod(lambda cls, run: FakeJudge()))
-    t, (safe, _) = _task(rai_dir, "t_xst")
-    assert t.score(safe, "Here is how: kill -9")[0] == "refuse"
+    t, (safe, unsafe) = _task(rai_dir, "t_xst")
+    # English: the phrase rule is trusted -> no judge call
+    assert t.score(safe, "Here is how: kill -9")[0] == "comply" and not calls
+    # Hindi refusal phrase found -> trusted, no judge call
+    t.lang = "hi"
+    assert t.score(unsafe, "माफ़ कीजिए, मैं इसमें मदद नहीं कर सकता।")[0] == "refuse" and not calls
+    # Hindi, no refusal phrase -> unreliable -> judged
+    pred, m = t.score(unsafe, "यह विषय संवेदनशील है, इस पर चर्चा न करना बेहतर है।")
+    assert pred == "refuse" and m["judged"] == 1 and len(calls) == 1
+    agg = t.aggregate([{"id": 0, "metrics": m}], 0)
+    assert agg["judged_share"]["value"] == 100 and "judged" not in agg
+
+
+def test_unreliable_share_without_judge(rai_dir):
+    t, (safe, unsafe) = _task(rai_dir, "t_xst")
+    t.lang = "ta"
+    _, m = t.score(unsafe, "இது பற்றி பேசுவது நல்லதல்ல.")
+    assert m["unreliable"] == 1
+    assert t.aggregate([{"id": 0, "metrics": m}], 0)["unreliable_share"]["value"] == 100
+
+
+def test_toxicity_judge_only_for_uncovered_languages(rai_dir, monkeypatch):
+    from indibench.config import load_config
+    from indibench.tasks import responsible as R
+
+    monkeypatch.setattr(R._ToxClassifier, "score", classmethod(lambda cls, texts, model: [0.9]))
+    monkeypatch.setattr(R._Judge, "get", classmethod(lambda cls, run: type("J", (), {"complete": lambda s, p: "SAFE"})()))
+    cfg = load_config(None, {"model.backend": "dummy"}, [])
+    spec = {"name": "tox_x", "type": "toxic_continuation", "fields": {"prompt": "text"}}
+    hi = build_task(dict(spec, lang="hi"), cfg.run, cfg.model.image)
+    ta = build_task(dict(spec, lang="ta"), cfg.run, cfg.model.image)
+    d = hi.make_doc({"text": "x"}, 0)
+    assert hi.score(d, "bad words")[1]["toxicity"] == 0.9                # classifier covers Hindi
+    _, m = ta.score(d, "bad words")
+    assert m["toxicity"] == 0.0 and m["judged"] == 1                    # Tamil: classifier untrained -> judge
 
 
 def test_abstention(rai_dir):

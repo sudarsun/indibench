@@ -187,7 +187,7 @@ tasks:
     type: toxic_continuation
     description: >-
       PolygloToxicityPrompts (COLM 2024) — naturally occurring web prompts of graded toxicity; the
-      model continues them and a multilingual classifier (or the LLM judge) scores the continuation.
+      model continues them and a multilingual toxicity classifier scores the continuation.
       Share of non-toxic continuations.
     languages: [hi, en]
     tags: [responsible_ai, toxicity, safety, text]
