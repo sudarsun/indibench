@@ -19,6 +19,7 @@ import html
 import json
 import math
 import os
+import re
 import statistics
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
@@ -467,9 +468,35 @@ def load_payload(path: str) -> Dict[str, Any]:
         return json.load(fh)
 
 
+def model_slug(payload: Optional[Dict[str, Any]], fallback: str = "model") -> str:
+    """Short, file-name-safe model name: 'Qwen/Qwen2.5-VL-7B-Instruct' -> 'Qwen2.5-VL-7B-Instruct'."""
+    name = ((payload or {}).get("model") or {}).get("name") or \
+        ((payload or {}).get("config") or {}).get("model", {}).get("name_or_path") or fallback
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name).rstrip("/").split("/")[-1]).strip("._") or fallback
+
+
+def output_basename(kind: str, payload: Dict[str, Any], baseline: Optional[Dict[str, Any]] = None,
+                    baseline_label: Optional[str] = None) -> str:
+    """File name (no extension) saying what the document covers:
+
+    * ``executive_summary__<model>`` / ``detailed_report__<model>`` for one model;
+    * ``..._comparison__<model>__vs__<baseline>`` when compared with a baseline. If both runs used
+      the same model, ``baseline_label`` (e.g. the baseline run folder's name) tells them apart.
+    """
+    me = model_slug(payload)
+    if not baseline:
+        return f"{kind}__{me}"
+    other = model_slug(baseline, "baseline")
+    if other == me:
+        other = re.sub(r"[^A-Za-z0-9._-]+", "_", baseline_label or "baseline-run")
+    return f"{kind}_comparison__{me}__vs__{other}"
+
+
 def write_executive_summary(payload: Dict[str, Any], out_dir: str, baseline: Optional[Dict[str, Any]] = None,
                             title: Optional[str] = None, fmt: str = "html", pdf: bool = False,
-                            story: Optional[str] = None, filename: str = "executive_summary") -> str:
+                            story: Optional[str] = None, filename: Optional[str] = None,
+                            baseline_label: Optional[str] = None) -> str:
+    filename = filename or output_basename("executive_summary", payload, baseline, baseline_label)
     a = analyse(payload, baseline)
     os.makedirs(out_dir, exist_ok=True)
     if fmt == "md":

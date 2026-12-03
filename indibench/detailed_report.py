@@ -9,7 +9,8 @@ All text is generated from the numbers by rules, so the report is reproducible a
 With an LLM client (``indibench summary --kind report --llm-model ...``) each section also gets
 an "Interpretation" paragraph drafted by that model from the same facts, clearly labelled.
 
-Output: ``detailed_report.md`` and ``detailed_report.html`` (+ ``.pdf`` on request).
+Output: ``detailed_report__<model>.md/.html/.pdf``, or
+``detailed_report_comparison__<model>__vs__<baseline>.*`` when a baseline is given.
 """
 from __future__ import annotations
 
@@ -852,8 +853,11 @@ def _r(v: Optional[float]) -> Optional[float]:
 # ============================================================================ entry point
 def write_detailed_report(payload: Dict[str, Any], out_dir: str, baseline: Optional[Dict[str, Any]] = None,
                           title: Optional[str] = None, pdf: bool = False, llm=None,
-                          filename: str = "detailed_report") -> List[str]:
+                          filename: Optional[str] = None, baseline_label: Optional[str] = None) -> List[str]:
     """Write ``detailed_report.md`` and ``.html`` (and ``.pdf`` if asked). Returns the paths written."""
+    from indibench.summary import output_basename
+
+    filename = filename or output_basename("detailed_report", payload, baseline, baseline_label)
     d = build(payload, baseline, title, llm)
     os.makedirs(out_dir, exist_ok=True)
     md_path = os.path.join(out_dir, filename + ".md")

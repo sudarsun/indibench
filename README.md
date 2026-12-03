@@ -136,6 +136,22 @@ or `null` for all. `sampling: random` takes a seeded random subset. `first` take
 col`). Re-running with a larger `--limit` and the same `--run-name` reuses the predictions already
 made and only runs the new samples.
 
+**Resuming a run** (same `--run-name`):
+
+* **Finished benchmarks keep their original time.** A benchmark that was already complete keeps the
+  timing, throughput and GPU figures measured when it actually ran (`timing.retained_from_earlier_run`).
+  A partly finished benchmark adds the new session's time to the earlier one (`timing.resumed`,
+  `timing.this_session_s`).
+* **Earlier results are kept.** Results of benchmarks that are not selected this time stay in
+  `results.json` and the reports.
+* **Total time covers every session.** `results.json` lists each invocation under `sessions`, and
+  `total_s` is their sum.
+* **A different model is refused.** If the folder holds results for a different model (another
+  `-m`, `revision` or `--quantization`), the run stops before loading anything (exit code 4), because
+  resuming would mix two models' predictions. Use another `--run-name`, or add
+  `--set run.allow_model_change=true` to deliberately start that folder over with the new model. A
+  backend change for the same model (hf → vllm) is allowed, with a warning.
+
 ## 5. Task catalogue
 
 `indibench list` shows the live catalogue. Language-expanded tasks are named `<family>_<iso>`, for
@@ -415,6 +431,36 @@ Common causes of slow or stuck math and reasoning tasks:
 | `score` on one answer, stack inside `sympy` | Symbolic check of a pathological answer (e.g. `2^{2^{2^{100}}}`) | Fixed: sympy now runs in a separate process that is killed after 5 s (`INDIBENCH_SYMPY_TIMEOUT`), and the answer counts as wrong |
 | no heartbeat at all, process at 100% CPU | The main thread is inside a C call that holds the GIL | The stall dump in `run.log` still shows the frame; `py-spy dump` too |
 
+### 7e. Models too large for the GPU
+
+Before loading, indibench estimates the memory the model needs. It reads the parameter count and
+stored size from the checkpoint's safetensors headers (on the Hub or on disk, without downloading
+weights), checks whether the checkpoint is already quantized, and adds CUDA context, activations
+and, for vLLM, the KV cache for one `--max-model-len` sequence within `--gpu-mem-util`. It compares
+that with the **free** memory of the GPUs the backend will use. If the model can't fit, the run
+stops with exit code 3 and a list of options for that backend, each with its estimated size:
+
+```
+Qwen/Qwen2.5-32B-Instruct does not fit in GPU memory with backend=vllm, dtype=bfloat16, quantization=none.
+  Needs ~65.6 GB of weights (32.8B parameters from Hub safetensors metadata) + ~1.5 GB activations
+  + 2.1 GB KV cache for one 8192-token sequence = ~69.2 GB, but vLLM may use only 42.2 GB (...)
+  Options (estimated memory; ✓ = should fit, ✗ = still too big):
+    ✓ --quantization fp8  (~38 GB; dynamic FP8, native FP8 on this GPU)
+    ✓ -m Qwen/Qwen2.5-32B-Instruct-AWQ  (AWQ 4-bit, ~22 GB)
+    ✓ --quantization bitsandbytes  (~23 GB; 4-bit in-flight, slower than AWQ/GPTQ)
+```
+
+| Backend | Options suggested, in order |
+|---|---|
+| hf | `--quantization 8bit` (bitsandbytes LLM.int8), `--quantization 4bit` (NF4), spreading over more GPUs (`device_map=auto`), `--max-gpu-memory N` (CPU offload, slow), or vLLM with a pre-quantized checkpoint |
+| vllm | `--quantization fp8` (native on Ada/Hopper, weight-only on Ampere), pre-quantized **AWQ/GPTQ/FP8 checkpoints of the same model found on the Hub**, `--quantization bitsandbytes`, `--set model.tensor_parallel_size=N`, a shorter `--max-model-len` when only the KV cache doesn't fit, `--gpu-mem-util 0.95` |
+
+If the estimate is wrong and loading still runs out of memory, the same explanation is printed
+instead of a traceback. If a benchmark runs out of memory even at batch size 1, the run stops
+cleanly: finished benchmarks and reports are saved, the message names the cause and the options,
+and re-running with the same `--run-name` resumes. `--no-fit-check` skips the estimate, for example
+when you know other GPU processes will exit first.
+
 ## 8a. Executive summary and detailed report
 
 Two documents are generated from `results.json`, for different readers:
@@ -423,7 +469,8 @@ Two documents are generated from `results.json`, for different readers:
 |---|---|---|
 | For | decision makers | engineers, reviewers, anyone who needs the full picture |
 | Length | one A4 page | 10–40 pages, depending on the number of benchmarks |
-| Files | `executive_summary.html` + `.pdf` (or `.md`) | `detailed_report.md`, `.html` + `.pdf` |
+| Files, one model | `executive_summary__<model>.html` + `.pdf` (or `.md`) | `detailed_report__<model>.md`, `.html` + `.pdf` |
+| Files, with `--baseline` | `executive_summary_comparison__<model>__vs__<baseline>.*` | `detailed_report_comparison__<model>__vs__<baseline>.*` |
 | Written | automatically after every run | on request, or after every run with `--detailed-report` |
 | With `--baseline` | Δ column per capability | a full comparison section (below), plus Δ in every table |
 
@@ -629,8 +676,10 @@ results/<model>__<timestamp>/
   run.log                full DEBUG log with timestamps (+ stack dumps if a step stalled)
   summary.csv            one row per task
   report.md              tables, language matrix, per-group breakdowns
-  executive_summary.html/.pdf   one-page business summary
-  detailed_report.md/.html/.pdf full narrative report (--detailed-report, or indibench summary --kind report)
+  executive_summary__<model>.html/.pdf   one-page business summary
+  detailed_report__<model>.md/.html/.pdf full narrative report (--detailed-report, or indibench summary --kind report)
+  (indibench summary --baseline writes *_comparison__<model>__vs__<baseline>.* next to them;
+   if both runs used the same model, the baseline's run-folder name is used instead)
 ```
 
 ## 9. Adding your own tasks

@@ -68,4 +68,4 @@ def test_hf_reports_tokens_while_generating(tiny_llava):
                             max_new_tokens=5)], GenerationConfig())
     finally:
         activity.tokens = orig
-    assert seen and seen[-1][1] == 5 and seen[-1][0] >= 4
+    assert seen and seen[-1][1] == 5 and 1 <= seen[-1][0] <= 5   # may stop early at EOS

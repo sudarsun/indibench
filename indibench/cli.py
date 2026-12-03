@@ -229,10 +229,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--no-gpu-monitor", dest="run.gpu_monitor", action="store_const", const=False,
                    help="do not sample GPU utilisation during the run")
     g.add_argument("--detailed-report", dest="run.detailed_report", action="store_const", const=True,
-                   help="also write detailed_report.md/.html at the end of the run (rule-based text; for AI-drafted "
+                   help="also write the detailed report (detailed_report__<model>.md/.html/.pdf) at the end of the run (rule-based text; for AI-drafted "
                         "prose run `indibench summary RUN --kind report --llm-model ...` afterwards)")
     g.add_argument("--no-executive-summary", dest="run.executive_summary", action="store_const", const=False,
-                   help="do not write executive_summary.html at the end of the run")
+                   help="do not write the executive summary at the end of the run")
+    g.add_argument("--no-fit-check", dest="run.fit_check", action="store_const", const=False,
+                   help="skip the GPU-memory estimate that stops a run whose model cannot fit")
     g.add_argument("--no-pdf", dest="run.pdf", action="store_const", const=False,
                    help="write the end-of-run summary/report as HTML only (no PDF)")
     g.add_argument("--num-fewshot", dest="run.num_fewshot", type=int)
@@ -368,10 +370,23 @@ def cmd_run(args) -> int:
         print(yaml.safe_dump(cfg.to_dict(), sort_keys=False, allow_unicode=True))
         print(f"# {len(names)} tasks: {', '.join(names)}")
         return 0
+    from indibench.memory_fit import ModelDoesNotFit
+    from indibench.runner import RunConflict
+
     ev = Evaluator(cfg)
-    payload = ev.run()
+    try:
+        payload = ev.run()
+    except ModelDoesNotFit as e:
+        log.error("%s", e)
+        return 3
+    except RunConflict as e:
+        log.error("%s", e)
+        return 4
     print_summary(payload)
-    print(f"\nResults written to {ev.run_dir}/ (executive_summary.html, report.md, summary.csv, results.json, predictions/)")
+    if payload.get("aborted"):
+        print(f"\nThe run stopped early:\n{payload['aborted']}", file=sys.stderr)
+        return 3
+    print(f"\nResults written to {ev.run_dir}/ (executive_summary__*.html/.pdf, report.md, summary.csv, results.json, run.log, predictions/)")
     errors = [k for k, v in payload["results"].items() if "error" in v]
     return 1 if errors and len(errors) == len(payload["results"]) else 0
 
@@ -516,6 +531,14 @@ PDF_HINT = ("note: no PDF engine available, wrote HTML only. Install WeasyPrint 
             "or Chrome/Chromium; or open the HTML and use Print > Save as PDF. --no-pdf silences this.")
 
 
+def _run_label(path: Optional[str]) -> Optional[str]:
+    """Baseline run folder name, used in file names when both runs used the same model."""
+    if not path:
+        return None
+    p = path.rstrip("/")
+    return os.path.basename(os.path.dirname(p) if p.endswith(".json") else p)
+
+
 def _llm_client(args):
     from indibench.llm_client import LLMClient
 
@@ -561,7 +584,8 @@ def cmd_summary(args) -> int:
                     story += " <i style='color:#7b8293'>(AI-drafted from the scores below)</i>"
             except Exception as e:
                 print(f"warning: AI summary failed: {e}\n         using the rule-based summary", file=sys.stderr)
-        path = write_executive_summary(payload, out_dir, baseline, args.title, args.format, args.pdf, story)
+        path = write_executive_summary(payload, out_dir, baseline, args.title, args.format, args.pdf, story,
+                                       baseline_label=_run_label(args.baseline))
         written.append(path)
         if args.pdf and args.format == "html" and not path.endswith(".pdf"):
             print(PDF_HINT, file=sys.stderr)
@@ -569,7 +593,7 @@ def cmd_summary(args) -> int:
         from indibench.detailed_report import write_detailed_report
 
         paths = write_detailed_report(payload, out_dir, baseline, args.title if args.kind == "report" else None,
-                                      args.pdf, client)
+                                      args.pdf, client, baseline_label=_run_label(args.baseline))
         written += paths
         if args.pdf and not paths[-1].endswith(".pdf") and args.kind == "report":
             print(PDF_HINT, file=sys.stderr)

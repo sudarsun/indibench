@@ -1,3 +1,4 @@
+import os
 """Detailed report and the provider-aware LLM client (tested against a local fake API server)."""
 import json
 import threading
@@ -148,10 +149,10 @@ def test_detailed_report_with_llm_and_cli(server, tmp_path):
         main(["summary", str(run), "--kind", "both", "--llm-model", "m", "--llm-api-base", server,
               "--llm-api-key-env", "FAKE_KEY"])
     assert ex.value.code == 0
-    md = (run / "detailed_report.md").read_text(encoding="utf-8")
+    md = next(run.glob("detailed_report__*.md")).read_text(encoding="utf-8")
     assert "AI overview text." in md and "AI Tamil text." in md and "AI next steps." in md
     assert "AI-drafted" in md
-    assert "A short AI summary." in (run / "executive_summary.html").read_text(encoding="utf-8")
+    assert "A short AI summary." in next(run.glob("executive_summary__*.html")).read_text(encoding="utf-8")
 
 
 def test_report_baseline_comparison_section():
@@ -208,4 +209,4 @@ def test_pdfs_render_when_an_engine_exists(tmp_path):
     b = _payload(-10)
     assert write_executive_summary(_payload(), str(tmp_path), b, pdf=True).endswith(".pdf")
     paths = write_detailed_report(_payload(), str(tmp_path), b, pdf=True)
-    assert paths[-1].endswith(".pdf") and (tmp_path / "detailed_report.pdf").stat().st_size > 10_000
+    assert paths[-1].endswith(".pdf") and os.path.getsize(paths[-1]) > 10_000

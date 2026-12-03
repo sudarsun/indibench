@@ -1,3 +1,4 @@
+import os
 """Executive summary, IFEval checkers, and the loader/spec fixes from 0.3."""
 import json
 
@@ -72,7 +73,7 @@ def test_summary_cli(tmp_path):
     (tmp_path / "results.json").write_text(json.dumps(_payload()))
     with pytest.raises(SystemExit) as e:
         main(["summary", str(tmp_path)])
-    assert e.value.code == 0 and (tmp_path / "executive_summary.html").exists()
+    assert e.value.code == 0 and list(tmp_path.glob("executive_summary__*.html"))
 
 
 # ------------------------------------------------------------------ IFEval

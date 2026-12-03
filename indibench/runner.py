@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import logging
 import os
 import platform
@@ -105,6 +106,20 @@ def _reset_peak_mem() -> None:
         pass
 
 
+class RunConflict(RuntimeError):
+    """The run folder already holds results of a different model."""
+
+
+class RunAborted(RuntimeError):
+    """The run stopped early for a reason the user must act on (e.g. out of GPU memory)."""
+
+
+def _model_identity(model_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(model_cfg.get("name_or_path") or "").rstrip("/")
+    return {"model": name, "revision": model_cfg.get("revision"),
+            "quantization": (model_cfg.get("quantization") or None)}
+
+
 class Evaluator:
     def __init__(self, cfg: BenchConfig, model: Optional[BaseModel] = None):
         self.cfg = cfg
@@ -139,8 +154,58 @@ class Evaluator:
             logging.getLogger().removeHandler(fh)
             fh.close()
 
+    def _load_previous(self) -> Optional[Dict[str, Any]]:
+        path = os.path.join(self.run_dir, "results.json")
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except Exception as e:
+                log.warning("Could not read the previous results.json (%s); timings of finished tasks will be "
+                            "re-measured", e)
+        cfg_path = os.path.join(self.run_dir, "config.yaml")
+        if os.path.exists(cfg_path):        # interrupted before the first task finished
+            try:
+                import yaml
+
+                with open(cfg_path, encoding="utf-8") as fh:
+                    return {"config": yaml.safe_load(fh) or {}, "results": {}}
+            except Exception:
+                pass
+        return None
+
+    def _check_same_model(self, prev: Dict[str, Any]) -> None:
+        """Refuse to mix two models' predictions in one run folder."""
+        old = _model_identity((prev.get("config") or {}).get("model") or {})
+        new = _model_identity(self.cfg.model.__dict__)
+        if not old["model"]:
+            return
+        diff = [k for k in old if (old[k] or None) != (new[k] or None)]
+        if not diff:
+            old_be = ((prev.get("config") or {}).get("model") or {}).get("backend")
+            if old_be and old_be != self.cfg.model.backend:
+                log.warning("This run folder was started with backend=%s; continuing with backend=%s. Saved "
+                            "predictions are reused, so the run mixes outputs of both backends.",
+                            old_be, self.cfg.model.backend)
+            return
+        what = ", ".join(f"{k}: {old[k]!r} -> {new[k]!r}" for k in diff)
+        if self.cfg.run.allow_model_change:
+            log.warning("Run folder %s belonged to another model (%s); starting it over for the new model "
+                        "(run.allow_model_change=true).", self.run_dir, what)
+            self.cfg.run.resume = False
+            self._prev = None
+            return
+        raise RunConflict(
+            f"The run folder {self.run_dir} already holds results for a different model ({what}).\n"
+            "  Resuming would mix the predictions of two models, so the run was stopped before loading anything.\n"
+            "  Use another --run-name (or none, for an automatic one), or check -m / --quantization.\n"
+            "  To deliberately replace that run's results with this model, add --set run.allow_model_change=true.")
+
     def _run(self) -> Dict[str, Any]:
         cfg = self.cfg
+        self._prev = self._load_previous()
+        if self._prev:
+            self._check_same_model(self._prev)
         os.makedirs(os.path.join(self.run_dir, "predictions"), exist_ok=True)
         dump_config(cfg, os.path.join(self.run_dir, "config.yaml"))
         env = environment_info()
@@ -154,8 +219,33 @@ class Evaluator:
             self.hardware_notes = harden_config(cfg)
             if self.hardware_notes:
                 dump_config(cfg, os.path.join(self.run_dir, "config.yaml"))  # record adjusted dtype etc.
+            if cfg.run.fit_check and cfg.model.backend in ("hf", "vllm"):
+                from indibench.memory_fit import ModelDoesNotFit, check
+
+                try:
+                    fit = check(cfg)
+                except Exception as e:
+                    fit = None
+                    log.debug("memory estimate failed: %s", e)
+                if fit is not None:
+                    if fit.verdict == "no":
+                        raise ModelDoesNotFit(fit.message(cfg))
+                    if fit.verdict == "tight":
+                        log.warning("Memory is tight: %s Lower --batch-size / --max-pixels if you see OOM.", fit.detail)
+                    elif fit.verdict == "ok":
+                        log.info("Memory estimate: ~%.1f GB needed, %.1f GB available", fit.need_gb, fit.avail_gb)
             t0 = time.time()
-            self.model = load_model(cfg.model)
+            try:
+                self.model = load_model(cfg.model)
+            except Exception as e:
+                from indibench.memory_fit import ModelDoesNotFit, explain_failure, is_oom
+
+                if not is_oom(e):
+                    raise
+                from indibench.models.base import release_cuda_memory
+
+                release_cuda_memory()
+                raise ModelDoesNotFit(explain_failure(e, cfg)) from None
             self.model_load_s = round(time.time() - t0, 1)
             log.info("Model ready in %s", fmt_duration(self.model_load_s))
         if not self.model.supports_images:
@@ -165,6 +255,11 @@ class Evaluator:
                 self.task_names = [n for n in self.task_names if n not in vision]
 
         results: Dict[str, Any] = {}
+        prev_results = (self._prev or {}).get("results") or {}
+        for n, r in prev_results.items():          # tasks from earlier sessions that are not re-run now
+            if n not in self.task_names:
+                results[n] = r
+        self.aborted: Optional[str] = None
         t_start = time.time()
         self.mem_baseline_gb = gpu_memory_used_gb()
         if self.mem_baseline_gb is not None:
@@ -187,15 +282,33 @@ class Evaluator:
                 log.warning("Interrupted — partial predictions are saved; re-run with the same --run-name to resume")
                 break
             except Exception as e:  # keep going; one broken task must not kill a long run
-                log.exception("[%s] failed: %s", name, e)
-                results[name] = {"error": f"{type(e).__name__}: {e}", "family": spec.get("family"),
-                                 "lang": spec.get("lang")}
+                from indibench.memory_fit import explain_failure, is_oom
+
+                if is_oom(e):   # out of memory even at batch size 1: every later task would fail too
+                    from indibench.models.base import release_cuda_memory
+
+                    release_cuda_memory()
+                    msg = explain_failure(e, cfg, during=f"running {name}")
+                    log.error(msg)
+                    results[name] = {"error": f"out of GPU memory: {str(e).splitlines()[0][:200]}",
+                                     "family": spec.get("family"), "lang": spec.get("lang")}
+                    self.aborted = msg
+                else:
+                    log.exception("[%s] failed: %s", name, e)
+                    results[name] = {"error": f"{type(e).__name__}: {e}", "family": spec.get("family"),
+                                     "lang": spec.get("lang")}
             finally:
                 task = None
                 self._after_task(name, results.get(name))
             if name in results:
                 results[name].setdefault("timing", {"seconds": round(time.time() - t_task, 1)})
             self._write(results, env, time.time() - t_start)
+            if self.aborted:
+                left = self.task_names[k:]
+                if left:
+                    log.error("Stopping the run; %d task(s) not started: %s. Finished tasks are saved, and "
+                              "re-running with the same --run-name resumes.", len(left), ", ".join(left[:10]))
+                break
         self._write(results, env, time.time() - t_start)
         payload = self._payload(results, env, time.time() - t_start)
         if cfg.run.executive_summary:
@@ -219,6 +332,27 @@ class Evaluator:
                 log.warning("Could not build detailed report: %s", e)
         return payload
 
+    def _merge_previous_timing(self, name: str, out: Dict[str, Any], n_new: int, n_total: int) -> None:
+        """Keep the time a task really took when it is resumed: a task finished in an earlier session
+        keeps that session's timing (and throughput/GPU figures); a partly finished one adds up."""
+        prev = ((getattr(self, "_prev", None) or {}).get("results") or {}).get(name)
+        if not prev or "error" in prev or not prev.get("timing"):
+            return
+        pt = prev["timing"]
+        if n_new == 0:
+            out["timing"] = dict(pt, retained_from_earlier_run=True)
+            for k in ("gpu", "batch_size", "inference_chunk", "max_new_tokens", "peak_gpu_mem_gb"):
+                if k in prev:
+                    out[k] = prev[k]
+            log.info("[%s] already complete; keeping the time measured when it ran (%s)", name,
+                     fmt_duration(pt.get("seconds")))
+        elif n_new < n_total:
+            t = out["timing"]
+            t["this_session_s"] = t["seconds"]
+            t["seconds"] = round((pt.get("seconds") or 0) + t["seconds"], 1)
+            t["inference_s"] = round((pt.get("inference_s") or 0) + (t.get("inference_s") or 0), 1)
+            t["resumed"] = True
+
     def _after_task(self, name: str, res: Optional[Dict[str, Any]]) -> None:
         """Release the GPU memory a task used so it cannot pile up across a long run."""
         if self.model is None:
@@ -241,10 +375,19 @@ class Evaluator:
                             "lower --batch-size or report the model class", name, grown)
 
     def _payload(self, results, env, elapsed) -> Dict[str, Any]:
+        # one entry per invocation of this run folder; total_s is the wall time of all of them
+        prev = getattr(self, "_prev", None) or {}
+        sessions = list(prev.get("sessions") or ([{"elapsed_s": prev.get("elapsed_s"),
+                                                   "model_load_s": prev.get("model_load_s")}]
+                                                 if prev.get("elapsed_s") is not None else []))
+        sessions.append({"started": env.get("time"), "elapsed_s": round(elapsed, 1),
+                         "model_load_s": getattr(self, "model_load_s", None)})
+        total = sum((x.get("elapsed_s") or 0) + (x.get("model_load_s") or 0) for x in sessions)
         return {"model": self.model.info() if self.model else {"name": self.cfg.model.name_or_path},
                 "config": self.cfg.to_dict(), "env": env, "elapsed_s": round(elapsed, 1),
                 "model_load_s": getattr(self, "model_load_s", None),
-                "total_s": round(elapsed + (getattr(self, "model_load_s", None) or 0), 1),
+                "total_s": round(total, 1), "sessions": sessions,
+                "aborted": getattr(self, "aborted", None),
                 "hardware_notes": getattr(self, "hardware_notes", []), "results": results}
 
     def _write(self, results, env, elapsed) -> None:
@@ -446,6 +589,7 @@ class Evaluator:
             ci = f" [{pm['ci_low']:.1f}, {pm['ci_high']:.1f}]" if pm.get("ci_low") is not None else ""
             log.info("[%s] %s = %.2f%s (n=%d)", task.name, primary, pm["value"], ci, len(records))
         out["timing"]["seconds"] = round(time.time() - t_task, 1)
+        self._merge_previous_timing(task.name, out, n_new, len(records))
         log.info("[%s] finished in %s", task.name, fmt_duration(out["timing"]["seconds"]))
         return out
 
