@@ -867,3 +867,39 @@ papers.
 pip install -e ".[dev]" sympy
 pytest -q        # offline tests: metrics, sampling, resume, GPU capability logic, dummy/openai/hf backends
 ```
+
+## 12. Independent cross-check: the lm-eval rig and the Dhīr benchmark
+
+[`lm_eval_rig/`](lm_eval_rig/) is a separate, self-contained Tamil benchmark built on
+[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) 0.4.13. It does not use indibench's
+code, so it gives a second, independent measurement of the same models.
+
+It adds things indibench does not have today:
+
+* Tamil **XCOPA** (cause and effect), **Global PIQA** (practical know-how) and **MultiBLiMP** (grammaticality),
+  plus **IN22-Gen** translation.
+* **5-shot translation** with a prompt that reproduces the Agaram 2.5B paper's FLORES and IN22 numbers, and
+  log-likelihood scoring for all multiple-choice tests.
+* **Validation built in**: a column for earlier and published numbers, a per-task check that every model
+  received identical prompts, paired-bootstrap intervals for translation gaps, and failed runs reported as
+  errors, never as zeros.
+* Full provenance per run (model revision or file checksums, data checksums, settings, versions, GPU).
+
+Quick start (one GPU; the notebook [`lm_eval_rig/notebooks/tamil_rig_dhir.ipynb`](lm_eval_rig/notebooks/tamil_rig_dhir.ipynb)
+walks through the same steps on a RunPod pod):
+
+```bash
+cd lm_eval_rig
+pip install -r requirements.txt
+python -m pytest -q                                   # 54 offline tests, no GPU needed
+python -m rig.prepare_data --download                 # translation data (accept the IN22 licences on HF first)
+python -m rig.run --models sarvam-1 --suites tamil_translation
+python -m rig.report                                  # reports/report.md
+```
+
+Models and tests are set in `config/models.yaml` and `config/suites.yaml`; see
+[`lm_eval_rig/README.md`](lm_eval_rig/README.md) for details.
+
+**Results.** The rig's evaluation of Dhīr 2B and 5B against Agaram, Sarvam-1, Gemma 3 and Gemma 4 (9 models ×
+19 tests) is in [`docs/dhir_benchmark/`](docs/dhir_benchmark/): a 5-page report and every score as a CSV.
+

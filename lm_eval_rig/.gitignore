@@ -1,0 +1,11 @@
+results/*
+!results/.gitkeep
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/

@@ -1,0 +1,39 @@
+# Published numbers to compare against (shown next to ours in the report).
+# Source: Agaram 2.5B model card (Oct 2026) / arXiv 2610.18420 v2. Units: chrF for translation, % for accuracy.
+# Only add numbers whose source you can name.
+
+agaram-2.5b-instruct:
+  tr_flores_en_ta: 56.9
+  tr_flores_ta_en: 55.4
+  tr_in22conv_en_ta: 42.0
+  tr_in22conv_ta_en: 45.5
+  tr_in22gen_en_ta: 52.5
+  tr_in22gen_ta_en: 54.4
+  belebele_tam_Taml: 28.4
+  m_mmlu_ta: 25.0
+  include_base_44_tamil_few_shot_en: 26.9
+  multiblimp_tam: 98.7
+agaram-2.5b:
+  tr_flores_en_ta: 55.1
+  tr_flores_ta_en: 55.5
+  tr_in22conv_en_ta: 40.8
+  tr_in22conv_ta_en: 46.0
+  tr_in22gen_en_ta: 48.8
+  tr_in22gen_ta_en: 54.3
+sarvam-1:
+  tr_flores_en_ta: 49.2
+  tr_flores_ta_en: 44.2
+  tr_in22conv_en_ta: 37.4
+  tr_in22conv_ta_en: 37.9
+  tr_in22gen_en_ta: 45.9
+  tr_in22gen_ta_en: 42.7
+  belebele_tam_Taml: 58.3
+  m_mmlu_ta: 32.6
+  include_base_44_tamil_few_shot_en: 35.5
+  multiblimp_tam: 97.9
+
+# Our own earlier results (translation notebook, Colab, Nov 2026) — the phase-3 validation targets.
+_notebook_reproduction:
+  agaram-2.5b-instruct: {tr_flores_en_ta: 57.3, tr_flores_ta_en: 55.9, tr_in22conv_en_ta: 42.1, tr_in22conv_ta_en: 45.9}
+  agaram-2.5b:          {tr_flores_en_ta: 55.3, tr_flores_ta_en: 56.5, tr_in22conv_en_ta: 41.2, tr_in22conv_ta_en: 46.0}
+  sarvam-1:             {tr_flores_en_ta: 49.3, tr_flores_ta_en: 46.0, tr_in22conv_en_ta: 37.7, tr_in22conv_ta_en: 38.4}
