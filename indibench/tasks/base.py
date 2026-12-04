@@ -66,7 +66,13 @@ def _get(row: Dict[str, Any], key: Any) -> Any:
         if isinstance(cur, dict):
             cur = cur.get(part)
         else:
-            return None
+            cur = None
+            break
+    if cur is None and "." in str(key) and isinstance(row, dict):
+        # mirrors and parquet exports often flatten nested columns: answers.text -> answers_text
+        flat = row.get(str(key).replace(".", "_"))
+        if flat is not None:
+            return flat
     return cur
 
 

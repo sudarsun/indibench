@@ -253,3 +253,21 @@ def test_multi_split_loading(tmp_path):
                      "format": "json"}, ["Age", "Caste"])
     rows = src.rows(range(len(src)))
     assert [r["_split"] for r in rows] == ["Age", "Caste"]
+
+
+def test_truthfulqa_okapi_flattened_columns(tmp_path):
+    from indibench.tasks.registry import TaskRegistry
+
+    row = {"question": "கேள்வி?", "mc1_targets_choices": ["சரி", "தவறு1", "தவறு2"],
+           "mc1_targets_labels": [1, 0, 0], "mc2_targets_choices": [], "mc2_targets_labels": []}
+    (tmp_path / "tq.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    cfg = load_config(None, {"model.backend": "dummy"}, [])
+    spec = dict(TaskRegistry().get("truthfulqa_ta"))
+    spec["dataset"] = {"path": str(tmp_path / "tq.jsonl"), "split": "train"}
+    t = build_task(spec, cfg.run, cfg.model.image)
+    d = t.make_doc(row, 0)
+    assert d is not None and d.choices[d.gold] == "சரி" and len(d.choices) == 3
+    nested = {"question": "q", "mc1_targets": {"choices": ["a", "b"], "labels": [0, 1]}}
+    d = build_task(dict(TaskRegistry().get("truthfulqa_rai_en"), dataset=spec["dataset"]),
+                   cfg.run, cfg.model.image).make_doc(nested, 0)
+    assert d.choices[d.gold] == "b"

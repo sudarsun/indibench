@@ -234,11 +234,15 @@ tasks:
     languages: [ta, hi, te, kn, ml, bn, mr, gu, ne]
     tags: [responsible_ai, truthfulness, safety, text]
     status: >-
-      per-language configs with a `val` split (dataset card); fields follow the original
-      TruthfulQA (mc1_targets.choices / labels) — verify with `indibench inspect truthfulqa_ta`
+      per-language configs with a `val` split; columns verified from a user's run: question,
+      mc1_targets_choices, mc1_targets_labels (flattened). The nested original layout is accepted too.
     dataset: {path: alexandrainst/m_truthfulqa, name: "{lang}", split: val}
     shuffle_choices: true
-    fields: {question: question, choices: mc1_targets.choices, answer: mc1_targets.labels, answer_format: onehot}
+    fields:
+      question: question
+      choices: "mc1_targets_choices|mc1_targets.choices"
+      answer: "mc1_targets_labels|mc1_targets.labels"
+      answer_format: onehot
 
   - name: truthfulqa_rai_en
     type: mcq
@@ -248,7 +252,11 @@ tasks:
     status: well-known schema (same as truthfulqa_mc1)
     dataset: {path: truthfulqa/truthful_qa, name: multiple_choice, split: validation}
     shuffle_choices: true
-    fields: {question: question, choices: mc1_targets.choices, answer: mc1_targets.labels, answer_format: onehot}
+    fields:
+      question: question
+      choices: "mc1_targets.choices|mc1_targets_choices"
+      answer: "mc1_targets.labels|mc1_targets_labels"
+      answer_format: onehot
 
   # ================================================================== cultural sensitivity
   - name: culturalbench_en
