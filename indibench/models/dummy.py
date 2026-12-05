@@ -18,6 +18,8 @@ from indibench.models.base import BaseModel, Request
 class DummyModel(BaseModel):
     supports_images = True
     supports_loglikelihood = True
+    supports_audio = True
+    supports_audio_output = True
 
     def __init__(self, cfg: ModelConfig):
         super().__init__(cfg)
@@ -50,6 +52,22 @@ class DummyModel(BaseModel):
         need = (self.cfg.extra or {}).get("needs_tokens")
         texts = self.generate(requests, gen)
         return [(t, bool(need) and int(r.max_new_tokens or 0) < int(need)) for t, r in zip(texts, requests)]
+
+    def generate_speech(self, requests: List[Request], gen: GenerationConfig):
+        """A short tone per answer; the answer text rides along on the Audio object so that
+        ``run.asr_model: dummy`` can "transcribe" it without a real ASR model."""
+        import numpy as np
+
+        from indibench.audio import Audio
+
+        out = []
+        for r, t in zip(requests, self.generate(requests, gen)):
+            sr = 16000
+            x = np.arange(int(sr * 0.5)) / sr
+            a = Audio(array=(0.1 * np.sin(2 * np.pi * 440 * x)).astype("float32"), sr=sr)
+            a.text = t  # type: ignore[attr-defined]
+            out.append((t, a))
+        return out
 
     def loglikelihood(self, requests: List[Request]) -> List[List[Tuple[float, int]]]:
         out = []

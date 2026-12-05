@@ -33,6 +33,10 @@ class ModelConfig:
     chat_template: bool = True                   # apply the model's chat template
     system_prompt: Optional[str] = None
     supports_images: Optional[bool] = None       # null = auto-detect; false = text-only model (skip vision tasks)
+    supports_audio: Optional[bool] = None        # null = auto-detect; speech/audio input
+    supports_audio_output: Optional[bool] = None # null = auto-detect; spoken answers (TTS / speech-to-speech)
+    max_audio_seconds: Optional[float] = 30.0    # longer clips are cut (keeps audio tokens bounded)
+    voice: Optional[str] = None                  # voice/speaker for spoken answers (API: e.g. "alloy"; Qwen-Omni: "Chelsie")
     max_model_len: Optional[int] = 8192          # truncation / vLLM context
     gpu_memory_utilization: float = 0.90         # vLLM only
     tensor_parallel_size: int = 1                # vLLM only
@@ -79,7 +83,7 @@ class JudgeConfig:
 class RunConfig:
     tasks: List[str] = field(default_factory=list)     # task names, glob patterns or group names
     languages: Optional[List[str]] = None              # filter language-expanded tasks, e.g. [ta, hi] or [indic]
-    modalities: Optional[List[str]] = None             # [text] for text-only models, [image], or null/[all]
+    modalities: Optional[List[str]] = None             # [text] for text-only models, [image], [audio], or null/[all]
     exclude: List[str] = field(default_factory=list)   # task names, globs, tags or groups to drop
     limit: Optional[Union[int, float]] = None          # per task: int = N samples, float in (0,1] = fraction
     sampling: str = "random"                           # random | first | stratified
@@ -112,6 +116,8 @@ class RunConfig:
     judge_api_base: Optional[str] = None
     judge_api_key_env: Optional[str] = None
     toxicity_classifier: str = "textdetox/xlmr-large-toxicity-classifier"   # scores toxic_continuation tasks
+    asr_model: str = "openai/whisper-large-v3-turbo"   # transcribes spoken answers for scoring
+    save_audio: bool = True                            # keep the model's spoken answers as WAV files
     fit_check: bool = True                             # estimate GPU memory before loading; stop if it can't fit
     allow_model_change: bool = False                   # let a run folder be reused for a different model
     heartbeat: float = 60                              # log what is running every N s during long steps (0 = off)
@@ -378,12 +384,12 @@ def _validate(cfg: BenchConfig) -> None:
     if isinstance(cfg.run.modalities, str):
         cfg.run.modalities = [t.strip() for t in cfg.run.modalities.split(",") if t.strip()]
     for m in cfg.run.modalities or []:
-        if m not in ("text", "image", "all"):
-            raise ValueError(f"run.modalities entries must be text|image|all, got {m!r}")
+        if m not in ("text", "image", "audio", "all"):
+            raise ValueError(f"run.modalities entries must be text|image|audio|all, got {m!r}")
     if isinstance(cfg.run.exclude, str):
         cfg.run.exclude = [t.strip() for t in cfg.run.exclude.split(",") if t.strip()]
     if cfg.model.supports_images is False and not cfg.run.modalities:
-        cfg.run.modalities = ["text"]
+        cfg.run.modalities = ["text", "audio"] if cfg.model.supports_audio else ["text"]
     if isinstance(cfg.run.languages, str):
         cfg.run.languages = [t.strip() for t in cfg.run.languages.split(",") if t.strip()]
 

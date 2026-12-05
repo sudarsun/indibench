@@ -50,6 +50,9 @@ AREAS: "OrderedDict[str, Dict[str, str]]" = OrderedDict([
     ("vision", {"label": "Vision & documents",
                 "what": "charts, documents, OCR, images",
                 "use": "document processing, forms, visual QA"}),
+    ("audio", {"label": "Speech & audio",
+               "what": "speech recognition, spoken questions, speech translation, speaking",
+               "use": "voice assistants, call-centre analytics, IVR, dictation, read-aloud"}),
     ("responsible", {"label": "Responsible AI",
                      "what": "fairness, bias, toxicity, refusals, calibration, robustness",
                      "use": "public-facing, regulated or sensitive deployments"}),
@@ -73,6 +76,8 @@ def area_of(res: Dict[str, Any]) -> str:
         return "code"
     if res.get("modality") == "image":
         return "vision"
+    if res.get("modality") == "audio":
+        return "audio"
     if tags & _SAFETY_TAGS:
         return "safety"
     if lang == "ta":
@@ -226,6 +231,8 @@ _ADVICE = {
     "stem": "verify calculations with a tool/calculator step; do not let the model work unsupervised on numbers",
     "code": "use for suggestions only, with tests and code review before merging",
     "vision": "keep humans on document/OCR extraction and validate key fields",
+    "audio": "keep a human check on transcripts and spoken replies in Indian languages, and test with "
+             "recordings from your own callers (accents, noise, code-mixing) before launch",
     "safety": "add guardrails (output filters, refusal policy) and monitor production traffic",
     "responsible": "review the bias, toxicity and refusal findings with domain experts, add guardrails and "
                    "human review for sensitive topics before launch",

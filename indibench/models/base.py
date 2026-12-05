@@ -23,10 +23,16 @@ class Request:
     messages: List[Dict[str, Any]]
     continuations: Optional[List[str]] = None
     max_new_tokens: Optional[int] = None
+    output_audio: bool = False          # the task wants a spoken answer (see BaseModel.generate_speech)
 
     @property
     def images(self) -> List[Any]:
         return [p["image"] for m in self.messages for p in m["content"] if p.get("type") == "image"]
+
+    @property
+    def audios(self) -> List[Any]:
+        """indibench.audio.Audio clips in message order (content parts ``{"type": "audio", "audio": ...}``)."""
+        return [p["audio"] for m in self.messages for p in m["content"] if p.get("type") == "audio"]
 
     def text_only_messages(self) -> List[Dict[str, Any]]:
         """Collapse content parts to plain strings (for text-only chat templates)."""
@@ -39,6 +45,8 @@ class Request:
 
 class BaseModel:
     supports_images: bool = True
+    supports_audio: bool = False          # accepts speech / audio input
+    supports_audio_output: bool = False   # can answer with speech
     supports_loglikelihood: bool = False
 
     def __init__(self, cfg: ModelConfig):
@@ -55,6 +63,10 @@ class BaseModel:
         vLLM or a remote server want far more in flight to keep the GPU saturated.
         """
         return batch_size
+
+    def generate_speech(self, requests: List[Request], gen: GenerationConfig) -> List[Tuple[str, Any]]:
+        """Spoken answers: (text the model produced, if any; indibench.audio.Audio or None)."""
+        raise NotImplementedError(f"backend {self.cfg.backend} cannot produce speech")
 
     def reset_capacity(self) -> None:
         """Forget any batch-size limit learned from OOMs (called at the start of each task)."""
@@ -101,6 +113,10 @@ def load_model(cfg: ModelConfig) -> BaseModel:
     model = _load(cfg)
     if cfg.supports_images is not None:      # user override wins over auto-detection
         model.supports_images = bool(cfg.supports_images)
+    if cfg.supports_audio is not None:
+        model.supports_audio = bool(cfg.supports_audio)
+    if cfg.supports_audio_output is not None:
+        model.supports_audio_output = bool(cfg.supports_audio_output)
     return model
 
 

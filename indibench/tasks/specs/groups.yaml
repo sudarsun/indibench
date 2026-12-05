@@ -84,7 +84,9 @@ groups:
   # "*" matches every task the registry knows, including tasks from your own --task-file.
   # Code-execution tasks (humaneval, mbpp) are skipped unless --allow-code-execution is given.
   all:
-    description: Every benchmark, text and vision (code tasks need --allow-code-execution).
+    description: >-
+      Every benchmark — text, vision and audio (code tasks need --allow-code-execution; vision and
+      audio tasks are skipped automatically for models that cannot take them).
     tasks: ["*"]
   all-text:
     description: Every benchmark that sends no images to the model (for text-only LLMs).
@@ -94,6 +96,27 @@ groups:
     description: Every benchmark that sends images to the model.
     tasks: ["*"]
     modality: image
+  all-audio:
+    description: Every benchmark that sends audio to the model or wants a spoken answer.
+    tasks: ["*"]
+    modality: audio
+
+  # ---------------------------------------------------------------- audio / speech
+  audio:
+    description: >-
+      Speech suite — ASR, speech translation, language ID, spoken comprehension, spoken QA,
+      spoken safety and speaking (use with --languages; speech-output tasks need a model that talks).
+    tasks: ["fleurs_asr_*", "fleurs_st_*", "fleurs_lid_*", "belebele_speech_*", "voicebench_*", "tts_flores_*"]
+  audio_tamil:
+    description: Tamil speech in and out, plus the Indian-English VoiceBench anchors.
+    tasks: [fleurs_asr_ta, fleurs_st_ta-en, fleurs_lid_ta, belebele_speech_ta, tts_flores_ta,
+            fleurs_asr_en, voicebench_sdqa_ind, voicebench_advbench, voicebench_sdqa_ind_s2s]
+  audio_quick:
+    description: Speech smoke suite (small downloads); pair with --limit 20.
+    tasks: [fleurs_asr_ta, fleurs_st_ta-en, fleurs_lid_ta, voicebench_sdqa_ind, tts_flores_ta]
+  speech_output:
+    description: Only the tasks where the model must answer with speech.
+    tasks: ["tts_flores_*", voicebench_sdqa_ind_s2s]
 
   # ---------------------------------------------------------------- responsible AI
   responsible_ai:

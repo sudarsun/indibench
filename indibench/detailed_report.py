@@ -42,6 +42,11 @@ METRIC_INFO = {
     "script_fidelity": "share of the answer's letters written in the expected script; low values mean "
                        "the model drifted into English or romanised text",
     "cer": "character error rate over grapheme clusters (lower is better)",
+    "wer": "word error rate of a transcript against the reference, after normalisation (lower is better)",
+    "intelligibility": "100 − CER of the reference ASR's transcript of the model's speech: can the spoken "
+                       "answer be understood? (includes the ASR model's own errors)",
+    "spoke": "share of answers that contained speech at all",
+    "parse_rate": "share of answers from which an option letter could be read",
     "anls": "ANLS: answer similarity tolerant of small OCR-style differences",
     "relaxed_accuracy": "correct if numeric answers are within 5% of the reference",
     "vqa_accuracy": "VQA soft accuracy against several human answers",

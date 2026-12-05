@@ -622,6 +622,7 @@ def build_task(spec: Dict[str, Any], run: RunConfig, image_cfg: ImageConfig) -> 
     import indibench.tasks.reasoning  # noqa: F401  (registers math / code / jeebench)
     import indibench.tasks.responsible  # noqa: F401  (registers responsible-AI types)
     import indibench.tasks.special  # noqa: F401  (registers special types)
+    import indibench.tasks.audio  # noqa: F401  (registers audio types)
 
     t = spec.get("type")
     if t not in TASK_TYPES:

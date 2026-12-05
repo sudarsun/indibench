@@ -62,7 +62,7 @@ class OpenAIModel(BaseModel):
     def _messages(self, req: Request) -> List[Dict[str, Any]]:
         msgs = []
         for m in req.messages:
-            has_img = any(p["type"] == "image" for p in m["content"])
+            has_img = any(p["type"] in ("image", "audio") for p in m["content"])
             if not has_img:
                 msgs.append({"role": m["role"], "content": "\n".join(p["text"] for p in m["content"] if p["type"] == "text")})
                 continue
@@ -70,6 +70,11 @@ class OpenAIModel(BaseModel):
             for p in m["content"]:
                 if p["type"] == "text":
                     parts.append({"type": "text", "text": p["text"]})
+                elif p["type"] == "audio":
+                    from indibench.audio import clip, wav_b64
+
+                    parts.append({"type": "input_audio", "input_audio": {
+                        "data": wav_b64(clip(p["audio"], self.cfg.max_audio_seconds)), "format": "wav"}})
                 else:
                     parts.append({"type": "image_url", "image_url": {"url": pil_to_data_uri(p["image"], self.cfg.image.format)}})
             msgs.append({"role": m["role"], "content": parts})
@@ -95,6 +100,34 @@ class OpenAIModel(BaseModel):
         except (KeyError, IndexError, AttributeError):
             log.warning("Malformed API response: %s", str(resp)[:300])
             return "", False
+
+    def generate_speech(self, requests: List[Request], gen: GenerationConfig):
+        """Spoken answers through the Chat Completions audio output (``modalities: [text, audio]``),
+        as offered by OpenAI audio models and several OpenAI-compatible omni-model servers."""
+        from indibench.audio import Audio, _decode_bytes
+
+        import base64
+
+        def one(req):
+            payload: Dict[str, Any] = {
+                "model": self.model_id, "messages": self._messages(req),
+                "max_tokens": int(req.max_new_tokens or 512), "temperature": gen.temperature,
+                "modalities": ["text", "audio"],
+                "audio": {"voice": self.cfg.voice or "alloy", "format": "wav"},
+            }
+            payload.update(self.cfg.extra or {})
+            resp = chat_completion(self.cfg.api_base, self.api_key, payload, self.cfg.request_timeout,
+                                   self.cfg.max_retries)
+            try:
+                msg = resp["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError):
+                return "", None
+            aud = msg.get("audio") or {}
+            audio = _decode_bytes(base64.b64decode(aud["data"])) if aud.get("data") else None
+            return (msg.get("content") or aud.get("transcript") or ""), audio
+
+        with ThreadPoolExecutor(max_workers=max(1, self.cfg.concurrency)) as ex:
+            return list(ex.map(one, requests))
 
     def inference_chunk(self, batch_size: int, modality: str = "text") -> int:
         # Keep the server's scheduler fed: several requests per worker thread in flight.

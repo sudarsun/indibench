@@ -52,13 +52,20 @@ class HFModel(BaseModel):
             self.processor = transformers.AutoProcessor.from_pretrained(proc_path, **common)
         except Exception as e:  # text-only models often have no processor
             log.info("AutoProcessor unavailable (%s); using AutoTokenizer", type(e).__name__)
+        def _has_media(p):
+            return p is not None and (hasattr(p, "image_processor") or hasattr(p, "feature_extractor"))
+
         if self.processor is None or not hasattr(self.processor, "tokenizer"):
             self.tokenizer = transformers.AutoTokenizer.from_pretrained(proc_path, **common)
-            if self.processor is not None and not hasattr(self.processor, "image_processor"):
+            if not _has_media(self.processor):
                 self.processor = None
         else:
             self.tokenizer = self.processor.tokenizer
         self.supports_images = self.processor is not None and hasattr(self.processor, "image_processor")
+        fe = getattr(self.processor, "feature_extractor", None) if self.processor is not None else None
+        # speech/audio input: the processor carries an audio feature extractor (Whisper-style)
+        self.supports_audio = fe is not None and hasattr(fe, "sampling_rate")
+        self.audio_sr = int(getattr(fe, "sampling_rate", 16000) or 16000)
 
         self.tokenizer.padding_side = "left"
         if self.tokenizer.pad_token is None:
@@ -66,8 +73,13 @@ class HFModel(BaseModel):
 
         self.model = self._load_model(common)
         self.model.eval()
-        log.info("Loaded %s (%s, images=%s) on %s", cfg.name_or_path, type(self.model).__name__,
-                 self.supports_images, getattr(self.model, "device", "?"))
+        # Speech output: "thinker-talker" models (Qwen2.5-Omni, Qwen3-Omni) generate audio with
+        # generate(..., return_audio=True).
+        self.supports_audio_output = bool(getattr(self.model, "has_talker", False) or
+                                          getattr(self.model, "talker", None) is not None)
+        log.info("Loaded %s (%s, images=%s, audio in=%s, audio out=%s) on %s", cfg.name_or_path,
+                 type(self.model).__name__, self.supports_images, self.supports_audio, self.supports_audio_output,
+                 getattr(self.model, "device", "?"))
 
     # ------------------------------------------------------------------ loading
     def _load_model(self, common: Dict[str, Any]):
@@ -104,6 +116,15 @@ class HFModel(BaseModel):
             for name in ("AutoModelForImageTextToText", "AutoModelForVision2Seq"):
                 if hasattr(t, name):
                     classes.append(getattr(t, name))
+        if self.supports_images or self.supports_audio:
+            # audio / omni models (Qwen2-Audio, Qwen2.5-Omni, Voxtral, ...) often have no Auto class:
+            # use the class named in config.json
+            try:
+                arch = (t.AutoConfig.from_pretrained(cfg.name_or_path, **common).architectures or [None])[0]
+            except Exception:
+                arch = None
+            if arch and hasattr(t, arch) and getattr(t, arch) not in classes:
+                classes.append(getattr(t, arch))
         classes.append(t.AutoModelForCausalLM)
 
         attn_options = [cfg.attn_implementation] if cfg.attn_implementation else [None]
@@ -159,12 +180,15 @@ class HFModel(BaseModel):
                     parts.append({"type": "text", "text": p["text"]})
                 elif p["type"] == "image":
                     parts.append({"type": "image"})
+                elif p["type"] == "audio":
+                    # placeholder for the chat template; the waveform goes to the processor
+                    parts.append({"type": "audio", "audio_url": "audio.wav"})
             out.append({"role": m["role"], "content": parts})
         return out
 
     def render(self, req: Request, add_generation_prompt: bool = True,
                enable_thinking: Optional[bool] = None) -> str:
-        use_proc = self.supports_images and bool(req.images)
+        use_proc = (self.supports_images and bool(req.images)) or (self.supports_audio and bool(req.audios))
         if not self.cfg.chat_template:
             return "\n\n".join(p["text"] for m in req.messages for p in m["content"] if p["type"] == "text")
         templ = self.processor if use_proc else self.tokenizer
@@ -187,8 +211,23 @@ class HFModel(BaseModel):
                                                  tokenize=False, **extra)
             raise e
 
-    def _encode(self, texts: List[str], images: Optional[List[List[Any]]]):
+    def _encode(self, texts: List[str], images: Optional[List[List[Any]]], audios: Optional[List[List[Any]]] = None):
         add_special = not self.cfg.chat_template
+        if audios and self.supports_audio:
+            from indibench.audio import resample
+
+            flat = [resample(a, self.audio_sr).array for clips in audios for a in clips]
+            extra = {"images": [im for ims in images for im in ims]} if images else {}
+            last = None
+            # processors disagree on the argument name (audio= / audios=) and on sampling_rate
+            for key in ("audio", "audios"):
+                for kw in ({"sampling_rate": self.audio_sr, "add_special_tokens": add_special},
+                           {"sampling_rate": self.audio_sr}, {}):
+                    try:
+                        return self.processor(text=texts, return_tensors="pt", padding=True, **{key: flat}, **extra, **kw)
+                    except (TypeError, ValueError) as e:
+                        last = e
+            raise last  # type: ignore[misc]
         if images and self.supports_images:
             attempts = [images, [im for ims in images for im in ims]]
             last = None
@@ -213,7 +252,8 @@ class HFModel(BaseModel):
 
     @staticmethod
     def _cost(r: Request) -> int:
-        return sum(len(p.get("text", "")) for m in r.messages for p in m["content"]) + 4000 * len(r.images)
+        return (sum(len(p.get("text", "")) for m in r.messages for p in m["content"]) + 4000 * len(r.images)
+                + int(sum(getattr(a, "seconds", 0) for a in r.audios) * 100))
 
     def _split(self, items: List[Any]) -> List[List[Any]]:
         n = self._cap or len(items)
@@ -259,9 +299,12 @@ class HFModel(BaseModel):
         outputs: List[Optional[Tuple[str, bool]]] = [None] * len(requests)
         # Never mix image and text-only prompts in one processor call. Within each group,
         # sort by prompt size so a batch holds similar lengths (less padding = more useful work).
-        with_img = sorted((i for i, r in enumerate(requests) if r.images), key=lambda i: self._cost(requests[i]))
-        without = sorted((i for i, r in enumerate(requests) if not r.images), key=lambda i: self._cost(requests[i]))
-        for group in (with_img, without):
+        with_img = sorted((i for i, r in enumerate(requests) if r.images and not r.audios),
+                          key=lambda i: self._cost(requests[i]))
+        with_aud = sorted((i for i, r in enumerate(requests) if r.audios), key=lambda i: self._cost(requests[i]))
+        without = sorted((i for i, r in enumerate(requests) if not r.images and not r.audios),
+                         key=lambda i: self._cost(requests[i]))
+        for group in (with_img, with_aud, without):
             for sub in self._split(group):
                 for i, res in zip(sub, self._generate_safe([requests[i] for i in sub], gen)):
                     outputs[i] = res
@@ -285,10 +328,7 @@ class HFModel(BaseModel):
     def _generate_batch(self, batch: List[Request], gen: GenerationConfig) -> List[str]:
         torch = self.torch
         texts = [self.render(r, enable_thinking=gen.enable_thinking) for r in batch]
-        images = [r.images for r in batch] if any(r.images for r in batch) else None
-        inputs = self._encode(texts, images).to(self.model.device)
-        if "pixel_values" in inputs and self.dtype != "auto":
-            inputs["pixel_values"] = inputs["pixel_values"].to(self.dtype)
+        inputs = self._inputs(batch, texts)
         max_new = max(int(r.max_new_tokens or 512) for r in batch)
         # max_length=None: many checkpoints ship a generation_config with max_length set, which makes
         # transformers warn that both max_new_tokens and max_length are given on every call.
@@ -312,6 +352,65 @@ class HFModel(BaseModel):
         truncated = self._truncated(new_tokens, max_new)
         del out, inputs
         return [(_cut_at_stop(d, gen.stop), t) for d, t in zip(decoded, truncated)]
+
+    def _inputs(self, batch: List[Request], texts: List[str]):
+        images = [r.images for r in batch] if any(r.images for r in batch) else None
+        audios = [r.audios for r in batch] if any(r.audios for r in batch) else None
+        inputs = self._encode(texts, images, audios).to(self.model.device)
+        if self.dtype != "auto":
+            for k in ("pixel_values", "input_features", "input_values", "audio_values", "input_audio_embeds"):
+                if k in inputs and getattr(inputs[k], "is_floating_point", lambda: False)():
+                    inputs[k] = inputs[k].to(self.dtype)
+        return inputs
+
+    def generate_speech(self, requests: List[Request], gen: GenerationConfig):
+        """Thinker-talker models: one request at a time, generate(..., return_audio=True)."""
+        if not self.supports_audio_output:
+            raise NotImplementedError(f"{self.cfg.name_or_path} has no speech decoder (talker)")
+        from indibench.audio import Audio
+
+        torch = self.torch
+        out = []
+        sys_p = self._speech_system_prompt()
+        for r in requests:
+            if sys_p and not any(m["role"] == "system" for m in r.messages):
+                import copy
+
+                r = copy.copy(r)
+                r.messages = [{"role": "system", "content": [{"type": "text", "text": sys_p}]}] + list(r.messages)
+            text_in = self.render(r, enable_thinking=gen.enable_thinking)
+            inputs = self._inputs([r], [text_in])
+            kw: Dict[str, Any] = {"max_new_tokens": int(r.max_new_tokens or 512), "return_audio": True}
+            if self.cfg.voice:
+                kw["speaker"] = self.cfg.voice
+            with torch.inference_mode():
+                try:
+                    res = self.model.generate(**inputs, use_audio_in_video=False, **kw)
+                except TypeError:
+                    res = self.model.generate(**inputs, **kw)
+            ids, wav = (res if isinstance(res, tuple) else (getattr(res, "sequences", res), getattr(res, "audio", None)))
+            if hasattr(ids, "sequences"):
+                ids = ids.sequences
+            text = self.tokenizer.batch_decode(ids[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+            audio = None
+            if wav is not None:
+                arr = wav.reshape(-1).float().cpu().numpy()
+                audio = Audio(arr, int(getattr(self.model.config, "audio_sample_rate", None) or 24000))
+            out.append((text, audio))
+            del inputs, res
+        return out
+
+    _QWEN_OMNI_SYSTEM = ("You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, capable of "
+                         "perceiving auditory and visual inputs, as well as generating text and speech.")
+
+    def _speech_system_prompt(self) -> Optional[str]:
+        """Qwen-Omni models only speak when given their own system prompt (model.extra.speech_system_prompt
+        overrides; empty string disables)."""
+        extra = self.cfg.extra or {}
+        if "speech_system_prompt" in extra:
+            return extra["speech_system_prompt"] or None
+        mt = str(getattr(self.model.config, "model_type", "")).lower()
+        return self._QWEN_OMNI_SYSTEM if "omni" in mt and "qwen" in mt else None
 
     def _token_counter(self, prompt_len: int, budget: int):
         """A never-stopping StoppingCriteria that reports tokens generated so far to the
@@ -414,6 +513,8 @@ class HFModel(BaseModel):
             "quantization": self.cfg.quantization,
             "params_b": round(sum(p.numel() for p in self.model.parameters()) / 1e9, 3),
             "supports_images": self.supports_images,
+            "supports_audio": self.supports_audio,
+            "supports_audio_output": self.supports_audio_output,
         })
         if self.gpu is not None:
             d["gpu"] = f"{self.gpu.name} ({self.gpu.arch}, sm_{self.gpu.capability[0]}{self.gpu.capability[1]})"

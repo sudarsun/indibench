@@ -211,8 +211,10 @@ def test_all_groups_cover_catalogue():
 
     r = TaskRegistry()
     every, text, vision = r.resolve(["all"]), r.resolve(["all-text"]), r.resolve(["all-vision"])
+    audio = r.resolve(["all-audio"])
     assert set(every) == set(r.specs)
-    assert set(text) | set(vision) == set(every) and not set(text) & set(vision)
+    assert set(text) | set(vision) | set(audio) == set(every)
+    assert not set(text) & set(vision) and not set(text) & set(audio) and not set(vision) & set(audio)
     assert all(r.specs[n]["modality"] == "text" for n in text)
     assert "humaneval" in text and "cvqa_ta" in vision
     assert set(r.resolve(["all-text"], languages=["ta"])) <= set(text)

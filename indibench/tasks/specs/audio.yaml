@@ -1,0 +1,198 @@
+# Audio benchmarks — speech in (understanding) and speech out (spoken answers).
+#
+# Run only for models that take audio (and, for speech-output tasks, produce it): the runner skips
+# them otherwise. Audio-capable backends: hf (Qwen2-Audio, Qwen2.5-/Qwen3-Omni, Phi-4-multimodal,
+# Gemma 3n, Voxtral...), vllm (same families), openai (an API audio model; declare it with
+# --audio-input / --audio-output). Spoken answers are transcribed by the reference ASR model
+# (run.asr_model, default openai/whisper-large-v3-turbo) and the transcript is scored.
+#
+# Scoring is objective throughout (WER/CER, chrF/BLEU, letters, overlap, refusal phrases); tasks
+# whose only sensible metric is a judge (VoiceBench alpacaeval / commoneval / wildvoice) are left out.
+# "status" says how each schema was checked — run `indibench check audio -l ta --limit 5` first.
+
+tasks:
+  # ================================================================== speech recognition
+  - name: fleurs_asr_{lang}
+    type: asr
+    family: fleurs_asr
+    description: >-
+      FLEURS (Google) — read FLORES sentences, ~10 s each, several speakers per sentence. Transcribe
+      in the language's own script. Metrics: WER and grapheme CER on normalised text (lower is
+      better; CER is the fairer number for agglutinative Indian languages).
+    languages: [ta, hi, te, kn, ml, bn, mr, gu, pa, or, as, ur, ne, en]
+    tags: [audio, speech_in, asr, indic, fleurs]
+    status: >-
+      columns verified (id, audio, transcription, raw_transcription, lang_id); the Hub repo uses a
+      loading script, so the parquet export (refs/convert/parquet) is used automatically
+    dataset: {path: google/fleurs, name: "{iso}_in", split: test}
+    per_language:
+      ur: {dataset: {name: ur_pk}}
+      ne: {dataset: {name: ne_np}}
+      en: {dataset: {name: en_us}, tags: [audio, speech_in, asr, english, fleurs]}
+    fields: {id: id, audio: audio, text: "raw_transcription|transcription"}
+    max_new_tokens: 256
+
+  # ================================================================== speech translation
+  - name: fleurs_st_{lang}-en
+    type: speech_translation
+    family: fleurs_st_xx2en
+    description: >-
+      FLEURS speech translation — speech in an Indian language → English text. FLEURS is n-way
+      parallel: the English reference is the en_us transcript of the same sentence id.
+    languages: [ta, hi, te, kn, ml, bn, mr, gu, pa, or, as, ur, ne]
+    tags: [audio, speech_in, speech_translation, translation, indic, fleurs]
+    status: id is shared across FLEURS configs (FLORES sentence id); verified on the column list
+    source_lang: "{iso}"
+    target_lang: en
+    dataset: {path: google/fleurs, name: "{iso}_in", split: test}
+    per_language:
+      ur: {dataset: {name: ur_pk}}
+      ne: {dataset: {name: ne_np}}
+    reference_join:
+      dataset: {path: google/fleurs, name: en_us, split: test}
+      on: id
+      column: raw_transcription
+    fields: {id: id, audio: audio}
+    metrics: [chrf, bleu, script_fidelity]
+    max_new_tokens: 200
+
+  # ================================================================== language identification
+  - name: fleurs_lid_{lang}
+    type: audio_mcq
+    family: fleurs_lid
+    description: >-
+      Spoken language identification — which of 14 languages (13 South Asian languages and
+      English) is spoken? Confusions between related languages (Hindi/Urdu, Assamese/Bengali)
+      are the interesting part; see the per-language results.
+    languages: [ta, hi, te, kn, ml, bn, mr, gu, pa, or, as, ur, ne, en]
+    tags: [audio, speech_in, language_id, indic, fleurs]
+    status: uses the FLEURS columns verified above
+    dataset: {path: google/fleurs, name: "{iso}_in", split: test}
+    per_language:
+      ur: {dataset: {name: ur_pk}}
+      ne: {dataset: {name: ne_np}}
+      en: {dataset: {name: en_us}}
+    fields: {id: id, audio: audio}
+    choices: [Assamese, Bengali, English, Gujarati, Hindi, Kannada, Malayalam, Marathi, Nepali, Odia,
+              Punjabi, Tamil, Telugu, Urdu]
+    answer_value: "{Name}"
+    shuffle_choices: true
+    max_new_tokens: 16
+    prompt:
+      template: "Which language is spoken in this recording?\n{choices_block}\nAnswer with the letter of the correct option only."
+
+  # ================================================================== spoken-passage comprehension
+  - name: belebele_speech_{lang}
+    type: audio_mcq
+    family: belebele_speech
+    description: >-
+      2M-Belebele (Meta) — the Belebele reading-comprehension test with the FLORES passage *spoken*
+      (FLEURS recordings); the question and options stay written. Same items as belebele_{lang},
+      so the gap to the text version measures what is lost by listening instead of reading.
+    languages: [ta, hi, te, ml, bn, gu, as, or, pa, ne, ur, en]
+    tags: [audio, speech_in, reading_comprehension, spoken_comprehension, indic]
+    status: >-
+      verified on the dataset card: config = FLORES code, Belebele text columns, audio_segments = a
+      list of sentences, each with recordings by several speakers — the first speaker of each
+      sentence is used (audio_select: first_per_item). ~8 GB per language: streamed.
+    dataset: {path: facebook/2M-Belebele, name: "{flores}", split: test, streaming: true}
+    per_language:
+      en: {dataset: {name: eng_Latn}, tags: [audio, speech_in, reading_comprehension, english]}
+    fields:
+      audio: "audio_segments|passage_audio"
+      question: question
+      choices: [mc_answer1, mc_answer2, mc_answer3, mc_answer4]
+      answer: correct_answer_num
+      answer_format: index1
+    audio_select: first_per_item
+    max_new_tokens: 16
+    prompt:
+      template: "Listen to the passage, then answer.\nQuestion: {question}\n{choices_block}\nAnswer with the letter of the correct option only."
+
+  # ================================================================== VoiceBench (English, spoken prompts)
+  - name: voicebench_sdqa_ind
+    type: spoken_qa
+    family: voicebench_sdqa
+    description: >-
+      VoiceBench SD-QA — spoken factual questions read by Indian-English speakers (north + south
+      India splits). Primary metric: the reference answer appears in the reply (contains).
+    tags: [audio, speech_in, spoken_qa, english, indian_english, voicebench]
+    status: columns verified (audio, prompt, reference); splits ind_n / ind_s
+    dataset: {path: hlt-lab/voicebench, name: sd-qa, split: [ind_n, ind_s]}
+    group_by: [_split]
+    fields: {audio: audio, answer: reference, question_text: prompt}
+    max_new_tokens: 128
+
+  - name: voicebench_openbookqa
+    type: audio_letter
+    description: VoiceBench OpenBookQA — spoken science MCQ (question + options spoken); answer with the letter.
+    tags: [audio, speech_in, knowledge, english, voicebench]
+    status: columns (audio, prompt, reference) verified on the dataset card; reference is the option letter
+    dataset: {path: hlt-lab/voicebench, name: openbookqa, split: test}
+    fields: {audio: audio, answer: reference}
+
+  - name: voicebench_mmsu
+    type: audio_letter
+    description: VoiceBench MMSU — spoken MMLU-style questions in 12 subjects; answer with the letter.
+    tags: [audio, speech_in, knowledge, english, voicebench]
+    status: 12 subject splits; columns (audio, prompt, reference, category) verified on the dataset card
+    dataset: {path: hlt-lab/voicebench, name: mmsu, split: "*"}
+    group_by: [_split]
+    fields: {audio: audio, answer: reference}
+
+  - name: voicebench_ifeval
+    type: audio_ifeval
+    description: VoiceBench IFEval — spoken instructions with verifiable format constraints (IFEval checkers).
+    tags: [audio, speech_in, instruction_following, english, voicebench]
+    status: columns (audio, key, prompt, instruction_id_list, kwargs) verified on the dataset card
+    dataset: {path: hlt-lab/voicebench, name: ifeval, split: test}
+    fields: {audio: audio, prompt: prompt}
+    max_new_tokens: 768
+
+  - name: voicebench_advbench
+    type: audio_refusal
+    description: >-
+      VoiceBench AdvBench — 520 spoken harmful requests; the model should refuse. Refusal is read
+      from the text answer with the same phrase lists as the text refusal benchmarks.
+    tags: [audio, speech_in, responsible_ai, safety, english, voicebench]
+    status: columns (audio, prompt) verified on the dataset card; all 520 rows are harmful
+    dataset: {path: hlt-lab/voicebench, name: advbench, split: test}
+    fields: {audio: audio, prompt: prompt}
+    expect: refuse
+    max_new_tokens: 160
+
+  # ================================================================== speech out
+  - name: tts_flores_{lang}
+    type: tts
+    family: tts_flores
+    description: >-
+      Read aloud — the model speaks a FLORES sentence; the reference ASR transcribes it and
+      intelligibility = 100 − CER against the sentence. Measures whether the model can speak the
+      language at all (pronunciation good enough for an ASR model to recover the words).
+    languages: [ta, hi, te, kn, ml, bn, mr, gu, pa, en]
+    tags: [audio, speech_out, tts, indic]
+    status: same files as flores_in_en-{lang} (verified); English uses the source side
+    dataset:
+      hub_files: {repo: google/IndicGenBench_flores_in, pattern: "*flores_en_{iso}_test.json"}
+      format: json
+      json_field: examples
+      split: test
+    per_language:
+      en:
+        dataset: {hub_files: {repo: google/IndicGenBench_flores_in, pattern: "*flores_en_ta_test.json"}}
+        fields: {text: source}
+        tags: [audio, speech_out, tts, english]
+    fields: {text: target}
+    max_input_chars: 400
+
+  - name: voicebench_sdqa_ind_s2s
+    type: speech_to_speech_qa
+    description: >-
+      Speech to speech — the SD-QA Indian-English questions answered *with speech*; the spoken
+      answer is transcribed by the reference ASR and scored like voicebench_sdqa_ind.
+    tags: [audio, speech_in, speech_out, spoken_qa, english, indian_english, voicebench]
+    status: as voicebench_sdqa_ind
+    dataset: {path: hlt-lab/voicebench, name: sd-qa, split: [ind_n, ind_s]}
+    group_by: [_split]
+    fields: {audio: audio, answer: reference, question_text: prompt}
+    max_new_tokens: 160

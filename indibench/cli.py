@@ -77,7 +77,7 @@ def _show(v: Any) -> str:
 
 # How an unset (None) built-in default behaves, in words.
 _DEFAULT_TEXT = {
-    "run.limit": "all rows", "run.languages": "all", "run.modalities": "text and image",
+    "run.limit": "all rows", "run.languages": "all", "run.modalities": "all",
     "run.tasks": "required", "model.name_or_path": "required (except backend=dummy)",
     "model.quantization": "none", "trust_remote_code": "false", "run.trust_remote_code": "false",
     "model.max_model_len": "model's own", "model.max_gpu_memory_gb": "no cap",
@@ -226,6 +226,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--gpu-mem-util", dest="model.gpu_memory_utilization", type=float, help="vLLM memory fraction")
     g.add_argument("--max-pixels", dest="model.image.max_pixels", type=int, help="per-image pixel budget")
     g.add_argument("--max-images", dest="model.image.max_images", type=int)
+    g.add_argument("--audio-input", dest="model.supports_audio", type=_bool, nargs="?", const=True,
+                   metavar="true|false", help="declare that the model accepts audio input (needed for openai/ollama/"
+                                              "lmstudio endpoints; hf/vllm detect it) [default: auto-detect]")
+    g.add_argument("--audio-output", dest="model.supports_audio_output", type=_bool, nargs="?", const=True,
+                   metavar="true|false", help="declare that the model can answer with speech [default: auto-detect]")
+    g.add_argument("--voice", dest="model.voice", help="speaker/voice for spoken answers (e.g. Chelsie, Ethan, alloy)")
+    g.add_argument("--max-audio-seconds", dest="model.max_audio_seconds", type=float,
+                   help="clip input recordings to this length")
     g.add_argument("--api-base", dest="model.api_base", help="OpenAI-compatible endpoint (backend=openai)")
     g.add_argument("--concurrency", dest="model.concurrency", type=int)
     g.add_argument("--system-prompt", dest="model.system_prompt")
@@ -249,7 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("-t", "--tasks", dest="run.tasks", type=_csv, help="comma list of tasks, globs or groups")
     g.add_argument("-l", "--languages", dest="run.languages", type=_csv, help="e.g. ta,hi or indic / dravidian")
     g.add_argument("--modality", dest="run.modalities", type=_csv,
-                   help="keep only tasks of these modalities: text, image or all")
+                   help="keep only tasks of these modalities: text, image, audio or all")
     g.add_argument("--text-only", dest="run.modalities", action="store_const", const=["text"],
                    help="skip every vision task (same as --modality text); use for text-only LLMs")
     g.add_argument("-x", "--exclude", dest="run.exclude", type=_csv,
@@ -285,6 +293,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--judge-api-key-env", dest="run.judge_api_key_env", metavar="VAR")
     g.add_argument("--toxicity-classifier", dest="run.toxicity_classifier", metavar="MODEL",
                    help="Hugging Face classifier that scores generated continuations for toxicity")
+    g.add_argument("--asr-model", dest="run.asr_model", metavar="MODEL",
+                   help="reference speech recogniser that transcribes the model's spoken answers for scoring")
+    g.add_argument("--no-save-audio", dest="run.save_audio", action="store_const", const=False,
+                   help="do not keep the model's spoken answers as WAV files under <run>/audio/")
     g.add_argument("--no-fit-check", dest="run.fit_check", action="store_const", const=False,
                    help="skip the GPU-memory estimate that stops a run whose model cannot fit")
     g.add_argument("--no-pdf", dest="run.pdf", action="store_const", const=False,
@@ -310,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls = sub.add_parser("list", formatter_class=_HelpFormatter, help="list tasks and groups")
     ls.add_argument("--lang", type=_csv)
     ls.add_argument("--tag", type=_csv)
-    ls.add_argument("--modality", type=_csv, help="text and/or image")
+    ls.add_argument("--modality", type=_csv, help="text, image and/or audio")
     ls.add_argument("--groups", action="store_true", help="show groups only")
     ls.add_argument("--task-file", action="append", default=[])
     ls.add_argument("--json", action="store_true")
@@ -328,7 +340,7 @@ def build_parser() -> argparse.ArgumentParser:
     ck = sub.add_parser("check", formatter_class=_HelpFormatter, help="verify that tasks load and parse (downloads data, no model)")
     ck.add_argument("tasks", type=_csv)
     ck.add_argument("--languages", type=_csv)
-    ck.add_argument("--modality", type=_csv, help="text and/or image")
+    ck.add_argument("--modality", type=_csv, help="text, image and/or audio")
     ck.add_argument("--text-only", dest="modality", action="store_const", const=["text"])
     ck.add_argument("-x", "--exclude", type=_csv)
     ck.add_argument("--task-file", action="append", default=[])

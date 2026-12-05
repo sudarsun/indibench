@@ -253,6 +253,20 @@ class Evaluator:
             if vision:
                 log.warning("Model is text-only: skipping %d vision task(s): %s", len(vision), ", ".join(vision))
                 self.task_names = [n for n in self.task_names if n not in vision]
+        from indibench.tasks.registry import spec_audio_output
+
+        def _skip(names, why):
+            if names:
+                log.warning("%s: skipping %d audio task(s): %s", why, len(names), ", ".join(names))
+                self.task_names = [n for n in self.task_names if n not in names]
+
+        specs = self.registry.specs
+        if not getattr(self.model, "supports_audio", False):
+            _skip([n for n in self.task_names if specs[n].get("modality") == "audio"
+                   and not (spec_audio_output(specs[n]) and specs[n].get("type") == "tts")],
+                  "Model takes no audio input")
+        if not getattr(self.model, "supports_audio_output", False):
+            _skip([n for n in self.task_names if spec_audio_output(specs[n])], "Model cannot speak")
 
         results: Dict[str, Any] = {}
         prev_results = (self._prev or {}).get("results") or {}
@@ -404,6 +418,12 @@ class Evaluator:
         if task.modality == "image" and not model.supports_images:
             log.warning("[%s] skipped: model has no image support", task.name)
             return {"skipped": "model has no image support", "family": task.family, "lang": task.lang}
+        if getattr(task, "audio_in", False) and not getattr(model, "supports_audio", False):
+            log.warning("[%s] skipped: model takes no audio input", task.name)
+            return {"skipped": "model takes no audio input", "family": task.family, "lang": task.lang}
+        if getattr(task, "audio_out", False) and not getattr(model, "supports_audio_output", False):
+            log.warning("[%s] skipped: model cannot produce speech", task.name)
+            return {"skipped": "model cannot produce speech", "family": task.family, "lang": task.lang}
 
         limit = cfg.run.limit
         streaming_cap = None
@@ -602,7 +622,9 @@ class Evaluator:
         bs = self.cfg.run.batch_size
         if bs == "auto":
             # Start big; the hf backend halves on OOM and remembers the size that fits.
-            return 16 if task.modality == "image" else 64
+            if getattr(task, "audio_out", False):
+                return 4
+            return 16 if task.modality in ("image", "audio") else 64
         return int(bs)
 
     def _build(self, task: Task, d: Doc, use_ll: bool):
@@ -624,6 +646,10 @@ class Evaluator:
             truncated = [False] * len(reqs)
             scored = [task.score_ll(d, o) for d, o in zip(docs, outs)]
             responses = [str([round(x[0], 3) for x in o]) for o in outs]
+        elif getattr(task, "audio_out", False):
+            raw, truncated = self._speak(task, docs, reqs), [False] * len(reqs)
+            responses = [strip_thinking(x) if cfg.generation.strip_thinking else x for x in raw]
+            scored = [task.score(d, x) for d, x in zip(docs, responses)]
         else:
             raw, truncated = self._generate(task, reqs)
             responses = [strip_thinking(x) if cfg.generation.strip_thinking else x for x in raw]
@@ -650,6 +676,12 @@ class Evaluator:
             prompt_text = "\n".join(p["text"] for p in r.messages[-1]["content"] if p.get("type") == "text")
             rec = {"id": d.id, "prompt": prompt_text, "n_images": len(r.images), "response": resp,
                    "pred": pred, "gold": task.gold_repr(d), "metrics": mets, "group": d.group}
+            if r.audios:
+                rec["n_audios"] = len(r.audios)
+                rec["audio_seconds"] = round(sum(a.seconds for a in r.audios), 1)
+            for k in ("spoken_text", "speech_file", "speech_seconds"):
+                if k in d.meta:
+                    rec[k] = d.meta[k]
             if d.choices:
                 rec["n_choices"] = len(d.choices)
             if not use_ll:
@@ -680,6 +712,43 @@ class Evaluator:
                 log.debug("[%s] could not size the output budget from references: %s", task.name, e)
         log.info("[%s] max_new_tokens = %d%s", task.name, budget, note)
         return budget
+
+    def _speak(self, task: Task, docs: List[Doc], reqs: list) -> List[str]:
+        """Speech-output tasks: the model answers with speech; the reference ASR model
+        (run.asr_model) transcribes it and the transcript is what gets scored. The text the model
+        produced alongside is kept in the record as ``spoken_text``; WAVs go to
+        <run_dir>/audio/<task>/ when run.save_audio is on."""
+        from indibench.audio import ReferenceASR, save_wav
+
+        gen, model = self.cfg.generation, self.model
+        budget = self._budget or task.token_budget(gen)
+        for r in reqs:
+            r.max_new_tokens = budget
+            r.output_audio = True
+        with activity.step("speak", f"{len(reqs)} spoken answers"):
+            res = model.generate_speech(reqs, gen)
+        audios = [a for _, a in res]
+        have = [i for i, a in enumerate(audios) if a is not None and a.seconds > 0.05]
+        transcripts = [""] * len(reqs)
+        if have:
+            with activity.step("transcribe", f"{len(have)} answers with {self.cfg.run.asr_model}"):
+                tx = ReferenceASR.transcribe([audios[i] for i in have], self.cfg.run.asr_model, task.lang or "en")
+            for i, t in zip(have, tx):
+                transcripts[i] = t
+        out_dir = os.path.join(self.run_dir, "audio", task.name)
+        for i, (d, (text, a)) in enumerate(zip(docs, res)):
+            d.meta["spoke"] = i in have
+            d.meta["spoken_text"] = (text or "")[:500]
+            if a is not None:
+                d.meta["speech_seconds"] = round(a.seconds, 2)
+                if self.cfg.run.save_audio and i in have:
+                    try:
+                        path = os.path.join(out_dir, f"{str(d.id).replace('/', '_')}.wav")
+                        save_wav(a, path)
+                        d.meta["speech_file"] = os.path.relpath(path, self.run_dir)
+                    except Exception as e:
+                        log.debug("could not save %s: %s", d.id, e)
+        return transcripts
 
     def _generate(self, task: Task, reqs: list):
         """Generate; answers that hit their budget are regenerated with twice the budget until

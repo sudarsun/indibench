@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import math
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,7 +37,8 @@ class VLLMModel(BaseModel):
             "gpu_memory_utilization": cfg.gpu_memory_utilization,
             "tensor_parallel_size": cfg.tensor_parallel_size,
             "enforce_eager": cfg.enforce_eager,
-            "limit_mm_per_prompt": {"image": cfg.image.max_images},
+            "limit_mm_per_prompt": {"image": cfg.image.max_images,
+                                    "audio": int((cfg.extra or {}).get("max_audios", 2))},
         }
         if cfg.max_model_len:
             kwargs["max_model_len"] = cfg.max_model_len
@@ -56,9 +58,16 @@ class VLLMModel(BaseModel):
         if mm_kwargs and cfg.extra.get("pass_pixel_limits_to_processor", False):
             kwargs["mm_processor_kwargs"] = mm_kwargs
         kwargs.update({k: v for k, v in (cfg.extra or {}).items() if k not in ("pass_pixel_limits_to_processor", "chunk")})
-        self.llm = LLM(**kwargs)
+        try:
+            self.llm = LLM(**kwargs)
+        except Exception as e:
+            hint = _unsupported_arch_hint(e, cfg)
+            if hint:
+                raise RuntimeError(hint) from e
+            raise
         self.tokenizer = self.llm.get_tokenizer()
         self.supports_images = _vllm_is_multimodal(self.llm)
+        self.supports_audio = self.supports_images and _vllm_has_audio(self.llm)
 
     # vLLM's scheduler (continuous batching + paged KV cache) only reaches full utilisation with
     # many requests in flight, so hand it large chunks rather than `batch_size` at a time.
@@ -83,7 +92,12 @@ class VLLMModel(BaseModel):
                     parts.append({"type": "text", "text": p["text"]})
                 elif p["type"] == "image":
                     parts.append(self._image_part(p["image"]))
-            if m["role"] == "system" or not any(p["type"] in ("image_url", "image_pil") for p in parts):
+                elif p["type"] == "audio":
+                    from indibench.audio import clip, wav_b64
+
+                    parts.append({"type": "input_audio", "input_audio": {
+                        "data": wav_b64(clip(p["audio"], self.cfg.max_audio_seconds)), "format": "wav"}})
+            if m["role"] == "system" or not any(p["type"] in ("image_url", "image_pil", "input_audio") for p in parts):
                 msgs.append({"role": m["role"], "content": "\n".join(p["text"] for p in parts if p["type"] == "text")})
             else:
                 msgs.append({"role": m["role"], "content": parts})
@@ -197,3 +211,60 @@ def _vllm_is_multimodal(llm) -> bool:
         if isinstance(val, bool):
             return val
     return True
+
+
+def _unsupported_arch_hint(err: Exception, cfg) -> str:
+    """Explain vLLM's 'no vLLM implementation' / 'architecture not supported' errors."""
+    msg = str(err)
+    if not re.search(r"no vLLM implementation|not supported|Transformers\w*ForCausalLM|"
+                     r"not compatible with vLLM|Cannot find model module", msg):
+        return ""
+    import importlib.metadata as md
+
+    def ver(p):
+        try:
+            return md.version(p)
+        except md.PackageNotFoundError:
+            return "not installed"
+
+    arch = "?"
+    try:
+        from transformers import AutoConfig
+
+        c = AutoConfig.from_pretrained(cfg.name_or_path, trust_remote_code=cfg.trust_remote_code)
+        arch = ", ".join(getattr(c, "architectures", None) or [type(c).__name__])
+    except Exception:
+        pass
+    tv = ver("transformers")
+    lines = [
+        f"vLLM cannot run {cfg.name_or_path} (architecture: {arch}).",
+        f"  vLLM said: {msg.strip().splitlines()[0][:300]}",
+        f"  Installed: vllm {ver('vllm')}, transformers {tv}, trust_remote_code={cfg.trust_remote_code}.",
+        "  vLLM has no native implementation of this architecture, so it tried its Transformers fallback, "
+        "which also failed. Usual causes and fixes:",
+        "  1. The model is newer than this vLLM release: upgrade vLLM in .venv-vllm "
+        "(uv pip install -U vllm --torch-backend=auto) and check the architecture in vLLM's supported-models list.",
+    ]
+    if "MoE" in msg or "moe" in arch.lower():
+        lines.append(f"  2. The Transformers fallback for MoE models needs transformers >= 5.0 (installed: {tv}).")
+    if not cfg.trust_remote_code:
+        lines.append("  3. If the model ships its own modelling code (auto_map in config.json), add "
+                     "--trust-remote-code; custom MoE code is often not fallback-compatible, though.")
+    lines.append("  Otherwise run this model with --backend hf (transformers) for now.")
+    return "\n".join(lines)
+
+
+def _vllm_has_audio(llm) -> bool:
+    """Does the loaded architecture take audio? (audio_config in the HF config, or a known family)"""
+    for path in ("llm_engine.model_config.hf_config", "model_config.hf_config"):
+        obj = llm
+        try:
+            for attr in path.split("."):
+                obj = getattr(obj, attr)
+        except AttributeError:
+            continue
+        if getattr(obj, "audio_config", None) is not None or hasattr(obj, "audio_token_index"):
+            return True
+        arch = " ".join(getattr(obj, "architectures", None) or []).lower()
+        return any(k in arch for k in ("audio", "omni", "voxtral", "ultravox", "phi4mm", "gemma3n", "whisper"))
+    return False

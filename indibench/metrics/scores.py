@@ -199,7 +199,7 @@ SAMPLE_METRICS: Dict[str, Callable[[str, List[str], str], float]] = {
     "script_fidelity": script_fidelity,
 }
 
-LOWER_IS_BETTER = {"cer"}
+LOWER_IS_BETTER = {"cer", "wer"}
 
 
 # --------------------------------------------------------------------------- corpus metrics

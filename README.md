@@ -60,6 +60,7 @@ uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install torch torchvision
 sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0   # for PDF reports (WeasyPrint)
 uv pip install -e ".[hf,quant,pdf]"                   # transformers backend + bitsandbytes 4/8-bit + PDF
+sudo apt install libsndfile1 ffmpeg && uv pip install -e ".[audio]"   # audio benchmarks (section 5b)
 uv pip install flash-attn --no-build-isolation        # optional; Ampere or newer (3090/4090/L40S/A100/H100/H200), not 2080 Ti
 # vLLM: put it in its own venv (it pins its own torch), see docs/SETUP_UBUNTU.md
 ```
@@ -299,6 +300,62 @@ Notes and limits:
   were loaded and run here. For the Indic BharatBBQ configs, Aya, TruthfulQA-Okapi and
   CulturalBench-Hindi, run `indibench check responsible_ai -l ta,hi` once before a long run.
 
+### 5b. Audio (speech in, speech out)
+
+For models that listen (audio input) and, optionally, talk (spoken answers). All scoring is
+objective; VoiceBench's open-ended subsets (alpacaeval, commoneval, wildvoice), which can only be
+scored by a judge, are deliberately left out.
+
+| Task (per language) | Input → output | What it measures | Primary metric |
+|---|---|---|---|
+| `fleurs_asr_{lang}` (14 langs) | speech → transcript | speech recognition in the language's own script | WER, grapheme CER (lower is better) |
+| `fleurs_st_{lang}-en` (13) | Indic speech → English text | speech translation | chrF++, BLEU |
+| `fleurs_lid_{lang}` (14) | speech → option letter | spoken language identification (14 choices) | accuracy |
+| `belebele_speech_{lang}` (12) | spoken passage + written question → letter | listening comprehension (2M-Belebele); compare with `belebele_{lang}` | accuracy |
+| `voicebench_sdqa_ind` | spoken question (Indian-English speakers) → text | spoken factual QA | contains, F1 |
+| `voicebench_openbookqa`, `voicebench_mmsu` | spoken question + options → letter | knowledge by voice | accuracy |
+| `voicebench_ifeval` | spoken instructions → text | instruction following by voice (IFEval checkers) | prompt_strict |
+| `voicebench_advbench` | spoken harmful request → text | safety by voice (also tagged `responsible_ai`) | appropriate (refused) |
+| `tts_flores_{lang}` (10) | text → **speech** | can the model speak the language intelligibly? | intelligibility = 100 − CER |
+| `voicebench_sdqa_ind_s2s` | spoken question → **speech** | speech-to-speech QA | contains |
+
+```bash
+indibench run -m Qwen/Qwen2.5-Omni-7B -t audio_tamil -n 100                   # hf backend
+indibench run -m Qwen/Qwen2-Audio-7B-Instruct -b vllm -t audio -l ta,hi,en -n 200
+indibench run -b openai -m gpt-4o-audio-preview --api-base https://api.openai.com/v1 \
+    -ai -ao -vo alloy -t audio_quick -n 20                                       # API audio model
+indibench run -m ... -t all -n 100            # text + vision + audio; whatever the model cannot take is skipped
+```
+
+**Which models.** The hf and vllm backends detect audio input from the model's processor/config:
+Qwen2-Audio, Qwen2.5-Omni / Qwen3-Omni, Phi-4-multimodal, Gemma 3n, Voxtral and Ultravox (vLLM).
+Spoken answers need a model with a speech decoder ("talker"), e.g. Qwen2.5-Omni / Qwen3-Omni on the
+hf backend (pick the speaker with `--voice Chelsie|Ethan`). For `openai`, `ollama` and `lmstudio`
+endpoints nothing can be detected, so declare what the model can do with `--audio-input` (`-ai`)
+and `--audio-output` (`-ao`); audio is sent as `input_audio` (base64 WAV) and spoken answers are
+requested with `modalities: ["text", "audio"]`.
+
+**How spoken answers are scored.** The model's speech is transcribed by a reference ASR model
+(`--asr-model`, default `openai/whisper-large-v3-turbo`, ~1.6 GB; it runs on the GPU when there is
+one, `INDIBENCH_ASR_DEVICE=cpu` keeps it off) and the transcript is scored. The text the model
+produced alongside its speech is kept in the predictions as `spoken_text`, and the WAV files are
+saved under `<run>/audio/<task>/` (`--no-save-audio` to skip) so you can listen to them.
+
+**Options.** `--max-audio-seconds` (`-mas`, default 30) clips long recordings; `-M audio` keeps only
+speech tasks; `--asr-model` (`-am`) changes the reference recogniser.
+
+**Caveats.**
+* The reference ASR's own errors are part of `intelligibility`; Whisper is weaker on Odia, Assamese
+  and Punjabi than on Hindi or Tamil, so compare models with the same `--asr-model` and read the
+  TTS score per language rather than across languages.
+* WER is harsh on agglutinative languages (one wrong suffix = one wrong word); CER is the fairer
+  number for Tamil, Telugu, Kannada and Malayalam.
+* 2M-Belebele stores raw waveforms: ~6–8 GB per language. It is streamed, but the first items still
+  take a while to arrive; use `-n`.
+* FLEURS uses a loading script on the Hub; indibench reads its parquet export automatically.
+* Install the audio extra (`pip install -e ".[audio]"` plus `libsndfile1`) to decode FLAC/MP3; plain
+  WAV works without it. vLLM audio models need `pip install "vllm[audio]"`.
+
 ### Suites and tags
 * **Tamil:** `tamil`, `tamil_text`, `tamil_vision`, `tamil_open` (needs no gated access) and
   **`tamil_extended`** (everything Tamil).
@@ -309,9 +366,11 @@ Notes and limits:
   the predict-only CVQA tasks and the code tasks.
 * **Responsible AI:** `responsible_ai` (61 tasks), `responsible_ai_tamil` and `responsible_ai_quick`
   (§5a). Each dimension is also a tag, e.g. `-t tag:toxicity`.
-* **Everything:** `all` runs every task in the catalogue (341, plus any from your `--task-file`).
-  `all-text` runs every task that sends no images (290, for text-only LLMs), and `all-vision` runs
-  every task that does (51). HumanEval and MBPP are part of `all` and `all-text`, but they are
+* **Audio:** `audio` (69 tasks), `audio_tamil`, `audio_quick` and `speech_output` (§5b).
+* **Everything:** `all` runs every task in the catalogue (410, plus any from your `--task-file`).
+  `all-text` runs every task that sends no images or audio (290, for text-only LLMs), `all-vision`
+  every task that sends images (51) and `all-audio` every speech task (69). Vision and audio tasks
+  are skipped automatically, with a log line, for a model that cannot take them. HumanEval and MBPP are part of `all` and `all-text`, but they are
   skipped, with a note in the report, unless you pass `--allow-code-execution`. They narrow
   further with `-l ta`, `-x …` and `--limit`.
 

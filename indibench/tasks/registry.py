@@ -23,13 +23,24 @@ _EXPAND_KEYS = ("name", "dataset", "fields", "tags", "source_lang", "target_lang
 
 
 _IMAGE_TYPES = {"mmmu", "mathvista", "synthetic_ocr"}
+_AUDIO_IN_TYPES = {"asr", "speech_translation", "audio_mcq", "audio_letter", "spoken_qa", "audio_refusal",
+                   "audio_ifeval", "speech_to_speech_qa"}
+_AUDIO_OUT_TYPES = {"tts", "speech_to_speech_qa"}
+
+
+def spec_audio_output(spec: Dict[str, Any]) -> bool:
+    """True if the model must answer with speech."""
+    return bool(spec.get("audio_output", spec.get("type") in _AUDIO_OUT_TYPES))
 
 
 def spec_modality(spec: Dict[str, Any]) -> str:
-    """``image`` if the task feeds images to the model, else ``text`` (decided from the spec alone)."""
+    """``image`` / ``audio`` if the task feeds images / recordings to the model or wants speech
+    back, else ``text`` (decided from the spec alone)."""
     if spec.get("modality"):
         return spec["modality"]
     f = spec.get("fields") or {}
+    if spec.get("type") in _AUDIO_IN_TYPES or f.get("audio") or spec_audio_output(spec):
+        return "audio"
     if spec.get("type") in _IMAGE_TYPES or f.get("image") or f.get("images"):
         return "image"
     return "text"
@@ -71,7 +82,7 @@ class TaskRegistry:
                 exclude: Optional[List[str]] = None) -> List[str]:
         """Expand task names, globs (``belebele_*``) and groups into an ordered list.
 
-        ``modalities`` keeps only tasks of those modalities (``text`` / ``image``);
+        ``modalities`` keeps only tasks of those modalities (``text`` / ``image`` / ``audio``);
         ``exclude`` drops tasks matching any of the given names, globs, tags or groups.
         """
         seen = _seen if _seen is not None else set()

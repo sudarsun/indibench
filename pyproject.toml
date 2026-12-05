@@ -29,8 +29,9 @@ dev = ["pytest>=7"]
 math = ["sympy>=1.12"]      # symbolic answer equivalence for MATH-500 / AIME (optional)
 pdf = ["weasyprint>=62"]
 rai = ["indic-transliteration>=2.3", "regex"]   # romanised robustness variant; grapheme-aware typos
+audio = ["soundfile>=0.12", "scipy>=1.10"]      # decode FLAC/MP3/OGG recordings; resampling
 all = ["torch>=2.2", "transformers>=4.49", "accelerate>=0.30", "bitsandbytes>=0.43", "openai>=1.30", "pytest>=7", "sympy>=1.12",
-       "weasyprint>=62", "indic-transliteration>=2.3", "regex"]
+       "weasyprint>=62", "indic-transliteration>=2.3", "regex", "soundfile>=0.12", "scipy>=1.10"]
 
 [project.scripts]
 indibench = "indibench.cli:main"
