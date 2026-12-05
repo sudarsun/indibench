@@ -546,6 +546,8 @@ def cmd_inspect(args) -> int:
         if shown >= args.n:
             break
     if shown == 0:
+        if getattr(task, "parse_error", None):
+            print(f"\n!! {task.parse_error}")
         print("\n!! No row produced a valid sample — fix the `fields` mapping for this task.")
         print(f"   dataset columns: {src.column_names}")
         print(f"   task mapping:    {task.fields}")
@@ -570,13 +572,16 @@ def cmd_check(args) -> int:
             docs = [task.make_doc(r, i) for i, r in enumerate(src.rows(range(min(len(src), args.rows * 4))))]
             good = [d for d in docs if d is not None]
             if not good:
+                why = getattr(task, "parse_error", None)
+                if why:
+                    raise RuntimeError(f"0/{len(docs)} rows parsed — {why}")
                 raise RuntimeError(f"0/{len(docs)} rows parsed — field mapping mismatch. "
                                    f"Columns: {src.column_names}; mapping: {task.fields}")
             task.build_request(good[0])
             print(f"OK    {name:28s} rows={len(src):>7}  parsed={len(good)}/{len(docs)}")
             ok += 1
         except Exception as e:
-            print(f"FAIL  {name:28s} {type(e).__name__}: {str(e)[:220]}")
+            print(f"FAIL  {name:28s} {type(e).__name__}: {str(e)[:400]}")
     print(f"\n{ok}/{len(names)} tasks OK")
     return 0 if ok == len(names) else 1
 

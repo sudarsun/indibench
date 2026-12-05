@@ -35,26 +35,94 @@ def _np():
     return np
 
 
-def _decode_bytes(data: bytes) -> Audio:
+def _mono(arr) -> "Any":
     np = _np()
+    arr = np.asarray(arr, dtype="float32")
+    if arr.ndim > 1:                                   # (frames, channels) or (channels, frames)
+        arr = arr.mean(axis=1) if arr.shape[0] > arr.shape[1] else arr.mean(axis=0)
+    return arr.astype("float32")
+
+
+def _parse_wav(data: bytes) -> Audio:
+    """Minimal RIFF/WAVE reader (no dependencies): PCM 8/16/24/32-bit, IEEE float 32/64 and
+    WAVE_FORMAT_EXTENSIBLE. Python's ``wave`` module only reads integer PCM."""
+    import struct
+
+    np = _np()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise ValueError("not a WAV file")
+    pos, fmt, payload = 12, None, None
+    while pos + 8 <= len(data):
+        cid, size = data[pos:pos + 4], struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        body = data[pos + 8:pos + 8 + size]
+        if cid == b"fmt ":
+            tag, ch, sr = struct.unpack("<HHI", body[:8])
+            bits = struct.unpack("<H", body[14:16])[0]
+            if tag == 0xFFFE and len(body) >= 26:      # extensible: real format in the sub-format GUID
+                tag = struct.unpack("<H", body[24:26])[0]
+            fmt = (tag, ch, sr, bits)
+        elif cid == b"data":
+            payload = body
+            if size == 0xFFFFFFFF or size == 0:        # streamed WAV with unknown length
+                payload = data[pos + 8:]
+        pos += 8 + size + (size & 1)
+    if fmt is None or payload is None:
+        raise ValueError("WAV without fmt/data chunk")
+    tag, ch, sr, bits = fmt
+    w = bits // 8
+    payload = payload[: len(payload) - len(payload) % max(1, w * ch)]
+    if tag == 3:
+        arr = np.frombuffer(payload, dtype="<f4" if bits == 32 else "<f8").astype("float32")
+    elif tag == 1 and bits == 24:
+        b = np.frombuffer(payload, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+        arr = (np.where(v >= 1 << 23, v - (1 << 24), v) / float(1 << 23)).astype("float32")
+    elif tag == 1 and bits in (8, 16, 32):
+        if bits == 8:
+            arr = (np.frombuffer(payload, dtype=np.uint8).astype("float32") - 128.0) / 128.0
+        else:
+            dt = "<i2" if bits == 16 else "<i4"
+            arr = np.frombuffer(payload, dtype=dt).astype("float32") / float(2 ** (bits - 1))
+    else:
+        raise ValueError(f"unsupported WAV encoding (format tag {tag}, {bits}-bit)")
+    if ch > 1:
+        arr = arr.reshape(-1, ch)
+    return Audio(_mono(arr), int(sr))
+
+
+def _decode_bytes(data: bytes) -> Audio:
+    """Encoded audio → Audio. Tries soundfile (WAV/FLAC/OGG/MP3), then torchcodec, then the
+    built-in WAV reader; the error names what to install when none of them can read it."""
+    if not data:
+        raise ValueError("empty audio bytes")
+    errors = []
     try:
         import soundfile as sf
 
         arr, sr = sf.read(io.BytesIO(data), dtype="float32", always_2d=False)
+        return Audio(_mono(arr), int(sr))
     except ImportError:
-        if data[:4] != b"RIFF":
-            raise ImportError("decoding non-WAV audio needs soundfile: pip install soundfile (or indibench[audio])")
-        with wave.open(io.BytesIO(data)) as w:
-            sr, n, ch, width = w.getframerate(), w.getnframes(), w.getnchannels(), w.getsampwidth()
-            raw = w.readframes(n)
-        dtype = {1: np.int8, 2: np.int16, 4: np.int32}[width]
-        arr = np.frombuffer(raw, dtype=dtype).astype("float32") / float(np.iinfo(dtype).max)
-        if ch > 1:
-            arr = arr.reshape(-1, ch)
-    arr = np.asarray(arr, dtype="float32")
-    if arr.ndim > 1:
-        arr = arr.mean(axis=1)
-    return Audio(arr, int(sr))
+        errors.append("soundfile not installed")
+    except Exception as e:
+        errors.append(f"soundfile: {e}")
+    try:
+        from torchcodec.decoders import AudioDecoder
+
+        smp = AudioDecoder(data).get_all_samples()
+        return Audio(_mono(smp.data.numpy().T), int(smp.sample_rate))
+    except ImportError:
+        pass
+    except Exception as e:
+        errors.append(f"torchcodec: {e}")
+    if data[:4] == b"RIFF":
+        try:
+            return _parse_wav(data)
+        except Exception as e:
+            errors.append(f"wav reader: {e}")
+    kind = {b"fLaC": "FLAC", b"OggS": "OGG", b"ID3": "MP3"}.get(data[:4], None) or \
+        ("MP3" if data[:3] == b"ID3" or data[:2] == b"\xff\xfb" else "unknown")
+    raise ValueError(f"cannot decode {kind} audio ({'; '.join(errors)}). "
+                     "Install the audio extra: sudo apt install libsndfile1 && pip install 'soundfile>=0.12'")
 
 
 def to_audio(x: Any, default_sr: int = 16000, root: Optional[str] = None) -> Optional[Audio]:
@@ -86,7 +154,12 @@ def to_audio(x: Any, default_sr: int = 16000, root: Optional[str] = None) -> Opt
                 return Audio(arr.mean(axis=0) if arr.ndim > 1 and arr.shape[0] < arr.shape[-1] else
                              (arr.mean(axis=1) if arr.ndim > 1 else arr), sr)
         if x.get("bytes"):
-            return _decode_bytes(x["bytes"])
+            try:
+                return _decode_bytes(x["bytes"])
+            except Exception:
+                p = x.get("path")
+                if not (p and os.path.exists(p if os.path.isabs(p) or not root else os.path.join(root, p))):
+                    raise
         if x.get("path"):
             return to_audio(x["path"], default_sr, root)
         return None
@@ -98,9 +171,7 @@ def to_audio(x: Any, default_sr: int = 16000, root: Optional[str] = None) -> Opt
             return _decode_bytes(fh.read())
     if hasattr(x, "get_all_samples"):                      # torchcodec AudioDecoder (datasets >= 4)
         s = x.get_all_samples()
-        arr = s.data.numpy()
-        return Audio(arr.mean(axis=0).astype("float32") if arr.ndim > 1 else arr.astype("float32"),
-                     int(s.sample_rate))
+        return Audio(_mono(s.data.numpy().T), int(s.sample_rate))
     if hasattr(x, "shape"):
         return Audio(np.asarray(x, dtype="float32"), default_sr)
     return None

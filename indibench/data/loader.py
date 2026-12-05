@@ -366,6 +366,22 @@ def _load_converted_parquet(dspec: Dict[str, Any], split: str, streaming: bool, 
     return datasets.load_dataset("parquet", data_files={split: urls}, split=split, **kw)
 
 
+def _undecoded_audio(ds):
+    """Cast every ``datasets.Audio`` column to ``decode=False`` so rows carry the encoded bytes.
+    indibench decodes them itself (indibench.audio.to_audio): no torchcodec needed with
+    datasets >= 4, and nothing is decoded for rows that are never used."""
+    try:
+        import datasets
+
+        feats = getattr(ds, "features", None) or {}
+        for name, f in feats.items():
+            if isinstance(f, datasets.Audio) and getattr(f, "decode", True):
+                ds = ds.cast_column(name, datasets.Audio(decode=False))
+    except Exception as e:
+        log.debug("could not keep audio undecoded: %s", e)
+    return ds
+
+
 def _load_with_fallback(dspec, split, streaming, cache_dir, token):
     try:
         return _load_raw(dspec, split, streaming, cache_dir, token)
@@ -493,6 +509,8 @@ def load_rows(
                 sub = {k: v for k, v in sub.items() if k != "name"}
                 ds = _load_with_fallback(sub, split, streaming, cache_dir, token)
                 flt = dict(flt or {}, **fb)
+            if dspec.get("decode_audio") is False:
+                ds = _undecoded_audio(ds)
             if streaming:
                 if max_rows is not None and dspec.get("shuffle_buffer"):
                     ds = ds.shuffle(seed=dspec.get("seed", 1234), buffer_size=int(dspec["shuffle_buffer"]))

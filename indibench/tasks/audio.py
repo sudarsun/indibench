@@ -44,19 +44,10 @@ class AudioInMixin:
 
     audio_in = True
 
-    def load_source(self, max_rows=None):
-        src = super().load_source(max_rows)  # type: ignore[misc]
-        col = self.fields.get("audio")
-        if getattr(src, "is_hf", False) and isinstance(col, str) and "." not in col and "|" not in col:
-            try:  # keep the encoded bytes: decode per sample (no torchcodec needed, less memory)
-                import datasets
-
-                feat = src._data.features.get(col)
-                if isinstance(feat, datasets.Audio):
-                    src._data = src._data.cast_column(col, datasets.Audio(decode=False))
-            except Exception as e:
-                log.debug("could not keep audio undecoded: %s", e)
-        return src
+    def dataset_spec(self):
+        ds = super().dataset_spec()  # type: ignore[misc]
+        ds.setdefault("decode_audio", False)          # rows carry encoded bytes; decoded per sample here
+        return ds
 
     def _audio_of(self, row: Dict[str, Any], key: str = "audio") -> Optional[Audio]:
         val = _get(row, self.fields.get(key))
@@ -65,9 +56,17 @@ class AudioInMixin:
         if self.spec.get("audio_select") == "first_per_item" and isinstance(val, (list, tuple)):
             val = [v[0] if isinstance(v, (list, tuple)) and v else v for v in val]
         try:
-            return to_audio(val, root=getattr(self, "root", None))
+            a = to_audio(val, root=getattr(self, "root", None))
+            if a is None:
+                raise ValueError(f"unrecognised audio value of type {type(val).__name__}"
+                                 + (f" with keys {sorted(val)}" if isinstance(val, dict) else ""))
+            if not len(a.array):
+                raise ValueError("audio decoded to 0 samples")
+            return a
         except Exception as e:
-            log.debug("[%s] undecodable audio: %s", getattr(self, "name", "?"), e)
+            if not getattr(self, "parse_error", None):
+                self.parse_error = f"audio in field {self.fields.get(key)!r} could not be decoded: {e}"
+                log.warning("[%s] %s", getattr(self, "name", "?"), self.parse_error)
             return None
 
     def _content(self, doc: Doc) -> List[Dict[str, Any]]:
@@ -160,6 +159,7 @@ class SpeechTranslationTask(AudioInMixin, GenerationTask):
         from indibench.data.loader import load_rows
 
         dspec = dict(j.get("dataset") or {})
+        dspec.setdefault("decode_audio", False)
         split = dspec.pop("split", None) or self.dataset_spec().get("split") or "test"
         on, col = j.get("on", "id"), j.get("column", "transcription")
         ref_src = load_rows(dspec, split, cache_dir=self.run.cache_dir, token_env=self.run.hf_token_env)
